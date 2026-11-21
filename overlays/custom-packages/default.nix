@@ -20,6 +20,14 @@
       pinned = final.callPackage ../pkgs/codex/package.nix { };
     in
     if prev.lib.versionOlder prev.codex.version pinned.version then pinned else prev.codex;
+  # Upstream ab58143 (after 0.2.0): re-register with polkitd after it restarts.
+  hyprpolkitagent =
+    if prev.hyprpolkitagent.version == "0.2.0" then
+      prev.hyprpolkitagent.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [ ../../patches/hyprpolkitagent-reregister.patch ];
+      })
+    else
+      prev.hyprpolkitagent;
   lnav = prev.lnav.overrideAttrs (old: {
     postPatch = (old.postPatch or "") + ''
       # Make Ctrl-C a no-op so it cannot accidentally quit lnav.
