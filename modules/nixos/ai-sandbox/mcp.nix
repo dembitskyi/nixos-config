@@ -66,10 +66,19 @@ let
     exec ${uvx} pyghidra-mcp --project-path "$HOME/ghidra-projects/''${PWD//\//_}"
   '';
 
+  # nixpkgs' wrapper forces PLAYWRIGHT_MCP_ISOLATED=1 unless a user data dir is set, which makes
+  # --cdp-endpoint open a blank private context instead of the logged-in ai-browser profile.
+  playwrightMcp = pkgs.playwright-mcp.overrideAttrs (old: {
+    postInstall = old.postInstall + ''
+      substituteInPlace $out/bin/playwright-mcp \
+        --replace-fail 'if [ -z "$PLAYWRIGHT_MCP_USER_DATA_DIR" ]; then export PLAYWRIGHT_MCP_ISOLATED=1; fi' ""
+    '';
+  });
+
   localServers = {
     context7 = npx "@upstash/context7-mcp" { };
     playwright = {
-      command = lib.getExe pkgs.playwright-mcp;
+      command = lib.getExe playwrightMcp;
       args = [
         "--cdp-endpoint=http://127.0.0.1:9222"
         "--output-dir=${userHome}/.cache/playwright-mcp"
