@@ -115,210 +115,44 @@ let
     ];
     extraArgs = flashNextArgs 8192;
   };
+
+  qwen4Args = kvCacheDtype: [
+    "--trust-remote-code"
+    "--enable-prefix-caching"
+    "--tensor-parallel-size"
+    "1"
+    "--disable-flashinfer-autotune"
+    "--kv-cache-dtype"
+    kvCacheDtype
+    "--attention-config.indexer_kv_dtype"
+    "fp8"
+    # Keep the n-gram table in VRAM.
+    "--engram-config ${pkgs.lib.escapeShellArg (builtins.toJSON { cpu_offload = false; })}"
+  ];
+
+  # Qwen4-35B-A3B, official FP8 checkpoint: 1M native context, NVFP4 KV
+  # cache, ~40 GB weights + ~21 GB n-gram table.
+  qwen4Base = {
+    huggingfaceId = "Qwen/Qwen4-35B-A3B-FP8";
+    servedName = "Qwen4-35B-A3B";
+    # Digest of vllm/vllm-openai:qwen4-x86_64-cu132.
+    image = "vllm/vllm-openai@sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae";
+    quantization = null;
+    maxModelLen = 1048576;
+    maxNumSeqs = 4;
+    gpuMemoryUtilization = 0.92;
+    toolCallParser = "qwen4";
+    reasoningParser = "qwen4";
+    speculativeConfig = {
+      method = "mtp";
+      num_speculative_tokens = 3;
+      index_share_for_mtp_iteration = true;
+    };
+    extraEnv.VLLM_USE_RUST_FRONTEND = "1";
+    extraArgs = qwen4Args "nvfp4";
+  };
 in
 {
-  "qwen3.5-27b-nvfp4" = {
-    huggingfaceId = "osoleve/Qwen3.5-27B-NVFP4-MTP";
-    servedName = "Qwen3.5-27B-NVFP4";
-    quantization = "modelopt";
-    maxModelLen = 200000;
-    maxNumSeqs = 64;
-    gpuMemoryUtilization = 0.80;
-    toolCallParser = "qwen3_coder";
-    reasoningParser = "qwen3";
-    speculativeConfig = {
-      method = "mtp";
-      num_speculative_tokens = 1;
-    };
-    extraArgs = [
-      "--trust-remote-code"
-      "--language-model-only"
-    ];
-  };
-
-  "qwen3.8-27b-nvfp4" = {
-    huggingfaceId = "unsloth/Qwen3.8-27B-NVFP4";
-    servedName = "Qwen3.8-27B-NVFP4";
-    # NVFP4 on Blackwell needs a CUDA 13 build. vLLM ships no versioned
-    # v0.25.x-cu130 release tag; cu130 support for this model rides in the
-    # model-specific image.
-    image = "vllm/vllm-openai:qwen38-x86_64-cu130";
-    quantization = null;
-    maxModelLen = 262144;
-    maxNumSeqs = 64;
-    gpuMemoryUtilization = 0.80;
-    toolCallParser = "qwen3_coder";
-    reasoningParser = "qwen3";
-    speculativeConfig = {
-      method = "mtp";
-      num_speculative_tokens = 3;
-    };
-    # Pin the default reasoning effort to xhigh (also the checkpoint's chat
-    # template default). Clients can override per-request via chat_template_kwargs.
-    extraArgs = [
-      "--default-chat-template-kwargs ${
-        pkgs.lib.escapeShellArg (builtins.toJSON { reasoning_effort = "xhigh"; })
-      }"
-    ];
-  };
-
-  # Official Qwen3.8-27B (BF16), two profiles from one checkpoint: full
-  # multimodal below, and a text-only variant (--language-model-only) to save VRAM.
-  "qwen3.8-27b" = {
-    huggingfaceId = "Qwen/Qwen3.8-27B";
-    servedName = "Qwen3.8-27B";
-    image = "vllm/vllm-openai:qwen38-x86_64-cu130";
-    quantization = null;
-    maxModelLen = 262144;
-    maxNumSeqs = 8;
-    gpuMemoryUtilization = 0.90;
-    toolCallParser = "qwen3_coder";
-    reasoningParser = "qwen3";
-    speculativeConfig = {
-      method = "mtp";
-      num_speculative_tokens = 3;
-    };
-    # Default reasoning effort medium (override per-request via chat_template_kwargs).
-    extraArgs = [
-      "--default-chat-template-kwargs ${
-        pkgs.lib.escapeShellArg (builtins.toJSON { reasoning_effort = "medium"; })
-      }"
-    ];
-  };
-
-  # Text-only profile of Qwen3.8-27B (vision tower dropped).
-  "qwen3.8-27b-text" = {
-    huggingfaceId = "Qwen/Qwen3.8-27B";
-    servedName = "Qwen3.8-27B-text";
-    image = "vllm/vllm-openai:qwen38-x86_64-cu130";
-    quantization = null;
-    maxModelLen = 262144;
-    maxNumSeqs = 16;
-    gpuMemoryUtilization = 0.90;
-    toolCallParser = "qwen3_coder";
-    reasoningParser = "qwen3";
-    speculativeConfig = {
-      method = "mtp";
-      num_speculative_tokens = 3;
-    };
-    extraArgs = [
-      "--language-model-only"
-      "--default-chat-template-kwargs ${
-        pkgs.lib.escapeShellArg (builtins.toJSON { reasoning_effort = "medium"; })
-      }"
-    ];
-  };
-
-  # NVIDIA Qwen3.6-35B-A3B: official mixed NVFP4/FP8 ModelOpt checkpoint.
-  # Quantization is auto-detected from hf_quant_config.json (no explicit
-  # --quantization needed); vision stays multimodal.
-  "qwen3.6-35b-a3b" = {
-    huggingfaceId = "nvidia/Qwen3.6-35B-A3B-NVFP4";
-    servedName = "Qwen3.6-35B-A3B";
-    # v0.24.0-ubuntu2404, pinned by digest for a reproducible vLLM runtime.
-    image = "vllm/vllm-openai@sha256:bfdefe75b5c3fb83f4f0fcaae8f39fac87941cbadb05cd2203f44a1689236c71";
-    quantization = null;
-    maxModelLen = 200000;
-    maxNumSeqs = 8;
-    gpuMemoryUtilization = 0.85;
-    toolCallParser = "qwen3_coder";
-    reasoningParser = "qwen3";
-    speculativeConfig = null;
-    extraArgs = [
-      "--kv-cache-dtype"
-      "fp8_e4m3"
-      "--moe-backend"
-      "marlin"
-      "--trust-remote-code"
-      # Multimodal: run vision encoder data-parallel and use shared-mem image cache.
-      "--mm-encoder-tp-mode"
-      "data"
-      "--mm-processor-cache-type"
-      "shm"
-    ];
-  };
-
-  # Small vision model; runs resident alongside the swapped chat models, so it
-  # must fit in the GPU memory they leave free (fraction is of total VRAM).
-  "granite-docling" = {
-    huggingfaceId = "ibm-granite/granite-docling-258M";
-    servedName = "granite-docling";
-    quantization = null;
-    maxModelLen = 8192;
-    maxNumSeqs = 16;
-    gpuMemoryUtilization = 0.025;
-    toolCallParser = null;
-    reasoningParser = null;
-    speculativeConfig = null;
-    extraArgs = [
-      "--enable-chunked-prefill"
-      "--max-num-batched-tokens"
-      "2048"
-    ];
-  };
-
-  # NVIDIA Nemotron-3-Super: 120B-A12B hybrid Mamba-2/MoE, NVFP4.
-  # Needs vLLM 0.20.0 + the custom `super_v3` reasoning-parser plugin.
-  "nemotron-3-super" = {
-    huggingfaceId = "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4";
-    servedName = "Nemotron-3-Super-120B";
-    # NVFP4 is auto-detected from the checkpoint's hf_quant_config.json when
-    # --dtype auto is passed, so no explicit --quantization is needed.
-    quantization = null;
-    maxModelLen = 262144;
-    maxNumSeqs = 2;
-    gpuMemoryUtilization = 0.85;
-    toolCallParser = "qwen3_coder";
-    reasoningParser = "super_v3";
-    reasoningParserPlugin = pkgs.fetchurl {
-      name = "super_v3_reasoning_parser.py";
-      url = "https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4/raw/main/super_v3_reasoning_parser.py";
-      hash = "sha256-9/xx0Wl+15kxeHz3SF7ilzZaQcNELMHgXm66tD4KOcE=";
-    };
-    image = "vllm/vllm-openai:v0.20.0";
-    # MTP (multi-token prediction) speculative decoding for throughput. If it
-    # errors on the FP4 MoE path, add moe_backend = "triton" (NVIDIA's Nemotron
-    # reference), or set to null to disable.
-    speculativeConfig = {
-      method = "mtp";
-      num_speculative_tokens = 3;
-    };
-    extraArgs = [
-      "--dtype"
-      "auto"
-      "--async-scheduling"
-      "--kv-cache-dtype"
-      "fp8"
-      "--max-cudagraph-capture-size"
-      "128"
-      "--enable-chunked-prefill"
-      "--mamba-ssm-cache-dtype"
-      "float16"
-      "--trust-remote-code"
-    ];
-  };
-
-  # NVIDIA Qwen3.5-122B: 122B-A10B multimodal (text/image/video) MoE, NVFP4.
-  # Full-attention → KV-heavy; maxModelLen is VRAM-bound.
-  "qwen3.5-122b-nvfp4" = {
-    huggingfaceId = "nvidia/Qwen3.5-122B-A10B-NVFP4";
-    servedName = "Qwen3.5-122B-NVFP4";
-    quantization = "modelopt_fp4";
-    maxModelLen = 200000;
-    maxNumSeqs = 1;
-    gpuMemoryUtilization = 0.96;
-    toolCallParser = "qwen3_coder";
-    reasoningParser = "qwen3";
-    speculativeConfig = null;
-    extraArgs = [
-      "--kv-cache-dtype"
-      "fp8"
-      "--moe-backend"
-      "marlin"
-      "--trust-remote-code"
-    ];
-  };
-
   "qwen3.8-flash-next-nvfp4" = flashNextBase;
 
   "qwen3.8-flash-next-nvfp4-850k" = flashNextBase // {
@@ -345,35 +179,40 @@ in
     ];
   };
 
-  # OpenAI gpt-oss-120b: MXFP4 MoE + NVIDIA Eagle3 speculative draft.
-  "gpt-oss-120b" = {
-    huggingfaceId = "openai/gpt-oss-120b";
-    servedName = "gpt-oss-120b";
-    quantization = "mxfp4";
-    maxModelLen = 131072;
-    maxNumSeqs = 2;
-    gpuMemoryUtilization = 0.85;
-    toolCallParser = "openai";
-    reasoningParser = "openai_gptoss";
+  # Official Qwen3.8-27B (BF16), full multimodal.
+  "qwen3.8-27b" = {
+    huggingfaceId = "Qwen/Qwen3.8-27B";
+    servedName = "Qwen3.8-27B";
+    image = "vllm/vllm-openai:qwen38-x86_64-cu130";
+    quantization = null;
+    maxModelLen = 262144;
+    maxNumSeqs = 8;
+    gpuMemoryUtilization = 0.90;
+    toolCallParser = "qwen3_coder";
+    reasoningParser = "qwen3";
     speculativeConfig = {
-      method = "eagle3";
-      model = "nvidia/gpt-oss-120b-Eagle3-v3";
-      num_speculative_tokens = 7;
+      method = "mtp";
+      num_speculative_tokens = 3;
     };
-    extraArgs = [ ];
+    # Default reasoning effort medium (override per-request via chat_template_kwargs).
+    extraArgs = [
+      "--default-chat-template-kwargs ${
+        pkgs.lib.escapeShellArg (builtins.toJSON { reasoning_effort = "medium"; })
+      }"
+    ];
   };
 
-  # Multiverse Hypernova-60B: gpt-oss-arch (harmony format) MoE, MXFP4.
-  "hypernova-60b" = {
-    huggingfaceId = "MultiverseComputingCAI/Hypernova-60B-2605";
-    servedName = "Hypernova-60B";
-    quantization = "mxfp4";
-    maxModelLen = 131072;
-    maxNumSeqs = 2;
-    gpuMemoryUtilization = 0.85;
-    toolCallParser = "openai";
-    reasoningParser = "openai_gptoss";
-    speculativeConfig = null;
-    extraArgs = [ ];
+  "qwen4-35b-a3b" = qwen4Base;
+
+  # Community NVFP4 build (ModelOpt mixed precision, FP8 KV cache): ~25 GB
+  # weights + ~21 GB table. Revision pinned because the repo ships code.
+  "qwen4-35b-a3b-nvfp4" = qwen4Base // {
+    huggingfaceId = "local-inference-lab/Qwen4-35B-A3B-NVFP4";
+    servedName = "Qwen4-35B-A3B-NVFP4";
+    quantization = "modelopt_mixed";
+    extraArgs = qwen4Args "fp8" ++ [
+      "--revision"
+      "42496ec4a707b56858943534cf3cd5b5aab93f15"
+    ];
   };
 }
