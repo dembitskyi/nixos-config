@@ -31,6 +31,7 @@ let
     networkFailures = cfg.crewFallbackNetworkFailures;
     forbidden = cfg.crewFallbackForbiddenAs;
     scopeWatch = cfg.crewScopeCheck;
+    scopeAskMinutes = cfg.crewScopeAskMinutes;
     idleCompactMinutes = cfg.crewIdleCompactionMinutes;
   }
   // lib.optionalAttrs (cfg.crewFallbackDefault != null) {
@@ -272,6 +273,14 @@ in
         Whether a main session that stops with an agreed scope is checked by
         the `reviewer` member's model and told to continue when work within
         the scope remains (at most three times until the user speaks again).
+      '';
+    };
+    crewScopeAskMinutes = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 2;
+      description = ''
+        Minutes a scope form waits for the user. After that it closes, the
+        scope stays unchanged, and the agent keeps working.
       '';
     };
     crewIdleCompaction = lib.mkOption {

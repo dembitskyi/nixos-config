@@ -771,6 +771,20 @@ describe("home checks", () => {
 		expect(run.logs).toEqual(["fallback.wait"])
 	})
 
+	test("a wait is logged again only when its reason changes", async () => {
+		let message = "quota used up"
+		const run = inMixedFallback({ main: "/bin/main-ready" }, async () => ({ ok: false, message }))
+		await run.check()
+		run.clock.now += 60 * 60_000
+		await run.check()
+		expect(run.logs).toEqual(["fallback.wait"])
+		message = "unreachable"
+		run.clock.now += 60 * 60_000
+		await run.check()
+		expect(run.logs).toEqual(["fallback.wait", "fallback.wait"])
+		expect(run.fields.at(-1)).toMatchObject({ event: "fallback.wait", reason: "unreachable" })
+	})
+
 	test("settings read the options, ignoring invalid entries", () => {
 		const data = process.env.XDG_DATA_HOME
 		process.env.XDG_DATA_HOME = "/tmp/opencode/crew-test"

@@ -323,6 +323,8 @@ export function fallbacks(ctx: ServerContext, settings: FallbackSettings) {
 	}
 
 	const waits = new Map<string, { since: number; at: number }>()
+	// The last wait reason logged per root: a check repeats every few minutes, so only changes are logged.
+	const waitReasons = new Map<string, string>()
 
 	const checkHome = (home: Crew) => {
 		const providers = new Set(Object.values(home.models).map((ref) => parseModel(ref)?.providerID))
@@ -376,17 +378,21 @@ export function fallbacks(ctx: ServerContext, settings: FallbackSettings) {
 				const failed = checks.find((result) => !result.ok)
 				if (failed) {
 					waits.set(rootID, { since: fallback.since, at: settings.now() + settings.homeCheckMinutes * 60_000 })
-					log("fallback.wait", {
-						root: rootID,
-						from: crew.preset,
-						to: fallback.home,
-						provider: failed.provider,
-						reason: failed.message,
-					})
+					const reason = `${crew.preset} ${failed.provider} ${failed.message}`
+					if (waitReasons.get(rootID) !== reason)
+						log("fallback.wait", {
+							root: rootID,
+							from: crew.preset,
+							to: fallback.home,
+							provider: failed.provider,
+							reason: failed.message,
+						})
+					waitReasons.set(rootID, reason)
 					continue
 				}
 				await locked(rootID, async () => {
 					waits.delete(rootID)
+					waitReasons.delete(rootID)
 					// Other plugin instances share the storage and may switch back first.
 					if (!(await save(rootID, crew, home ?? { ...crew, fallback: undefined }))) return
 					const stored = (value as { agent?: unknown } | undefined)?.agent
@@ -465,6 +471,7 @@ export default {
 		if (ctx.options?.scope !== false && scoped.session?.instructions && scoped.session.form && scoped.experimental)
 			await setupScope(scoped as ScopeContext, {
 				watch: ctx.options?.scopeWatch !== false,
+				askMinutes: typeof ctx.options?.scopeAskMinutes === "number" && ctx.options.scopeAskMinutes > 0 ? ctx.options.scopeAskMinutes : undefined,
 				rootID: async (sessionID) => (await rootOf(ctx, await ctx.session.get({ sessionID }))).id,
 				crew: async (rootID) => rootCrew(ctx, await ctx.session.get({ sessionID: rootID })),
 				log: settings.log,

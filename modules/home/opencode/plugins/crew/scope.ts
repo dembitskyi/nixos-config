@@ -34,6 +34,9 @@ export const REVIEWER = "reviewer"
 const ACCEPT = "Accept"
 const REJECT = "Reject"
 const TAIL_CHARS = 6000
+const ASK_MINUTES = 2
+const POLL_MS = 5000
+const JUDGE_MS = 120_000
 
 export const DESCRIPTION = [
 	"Records the scope agreed with the user for this session: the goal, the standing rules, what done means, and the decisions made.",
@@ -223,7 +226,55 @@ export interface Background {
 	readonly command?: string
 }
 
-type Reply = { closed: false; text: string } | { closed: true; message?: string }
+/** How a scope form ended. */
+export type Outcome =
+	| { kind: "accepted" }
+	| { kind: "rejected" }
+	| { kind: "corrected"; text: string }
+	// Closed without an answer: by the user, or by a client that cannot ask.
+	| { kind: "dismissed"; message?: string }
+	// Nobody answered in time.
+	| { kind: "unanswered" }
+	// The agent's call was interrupted.
+	| { kind: "stopped" }
+
+type FormState = { status: "pending" } | { status: "answered"; answer: Record<string, unknown> } | { status: "cancelled"; message?: string }
+
+interface Form {
+	readonly id: string
+	readonly state?: FormState
+}
+
+/** The outcome a settled form stands for, or undefined while it is open. */
+export function readOutcome(state: FormState | undefined): Outcome | undefined {
+	if (!state || state.status === "pending") return undefined
+	if (state.status === "cancelled") return { kind: "dismissed", message: state.message }
+	const answer = state.answer.reply
+	const text = (Array.isArray(answer) ? answer.join(", ") : String(answer ?? "")).trim()
+	if (text.toLowerCase() === ACCEPT.toLowerCase()) return { kind: "accepted" }
+	if (!text || text.toLowerCase() === REJECT.toLowerCase()) return { kind: "rejected" }
+	return { kind: "corrected", text }
+}
+
+const KEEP = "Keep working within the current scope"
+
+/** What the agent is told when its proposal was not accepted. */
+export function refusal(outcome: Exclude<Outcome, { kind: "accepted" }>) {
+	switch (outcome.kind) {
+		case "rejected":
+			return "The user did not accept this scope; the current one stands. Ask what they want changed."
+		case "corrected":
+			return `The user did not accept this scope and answered: ${outcome.text}\nRevise it and propose it again.`
+		case "unanswered":
+			return `Not recorded: the user did not answer the scope form and seems to be away; only they can accept a scope. ${KEEP} and raise this change when they are back.`
+		case "stopped":
+			return "Not recorded: the call was stopped before the user answered. The current scope stands."
+		case "dismissed":
+			return `Not recorded: the scope form was closed without an answer${outcome.message ? ` (${outcome.message})` : ""}. The current scope stands; continue within it, and do not propose this change again unless the user asks for it.`
+	}
+}
+
+const AWAY = `Not recorded: the user is away and only they can accept a scope. ${KEEP} and raise this change when they are back.`
 
 /** Nudges sent since the user's message `user`, kept in storage across compactions. */
 export function readNudges(value: unknown): { user: string; count: number } {
@@ -234,9 +285,13 @@ export function readNudges(value: unknown): { user: string; count: number } {
 	}
 }
 
-interface Form {
-	readonly id: string
-	readonly state?: { status: "pending" } | { status: "answered"; answer: Record<string, unknown> } | { status: "cancelled"; message?: string }
+/**
+ * Nudges since the user last wrote. The history ends at the latest compaction, so the stored count
+ * stands until a newer user message is in view.
+ */
+export function countNudges(stored: ReturnType<typeof readNudges>, turn: ReturnType<typeof recent>) {
+	const fresh = turn.userID !== "" && turn.userID !== stored.user
+	return { user: turn.userID || stored.user, count: fresh ? turn.nudges : Math.max(stored.count, turn.nudges) }
 }
 
 export interface ScopeContext {
@@ -301,41 +356,83 @@ export interface ScopeContext {
 
 export interface ScopeSettings {
 	watch: boolean
+	// Minutes an unanswered scope form stays open before the agent continues without it.
+	askMinutes?: number
+	// How often an open form is read, and how long the reviewer may take; set by tests.
+	pollMs?: number
+	judgeMs?: number
 	rootID(sessionID: string): Promise<string>
 	crew(rootID: string): Promise<Crew>
 	log(event: string, fields: Record<string, unknown>): void
 }
 
+const timeout = <Value>(work: Promise<Value>, ms: number, what: string) => {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const late = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(`${what} took longer than ${Math.round(ms / 1000)}s`)), ms)
+	})
+	return Promise.race([work, late]).finally(() => clearTimeout(timer))
+}
+
 export async function setupScope(ctx: ScopeContext, settings: ScopeSettings) {
 	const { log } = settings
+	const failed = (sessionID: string | undefined) => (error: unknown) =>
+		log("scope.error", { ...(sessionID ? { session: sessionID } : {}), error: String(error) })
+
 	const read = async (rootID: string) => readScope(await ctx.storage.get(STORE + rootID))
+	const entry = ctx.session.instructions.entry
 
-	const save = async (rootID: string, scope: Scope) => {
-		await ctx.storage.set(STORE + rootID, scope)
-		await ctx.session.instructions.entry.put({ sessionID: rootID, key: ENTRY, value: render(scope) })
-	}
-
-	// Resolves with the user's answer (the chosen option or their own words), or as closed when the form was
-	// cancelled: dismissed by the user, by a client that cannot ask, or because the agent stopped.
-	const waiting = new Map<string, (reply: Reply) => void>()
-	const settle = async (sessionID: string, formID: string) => {
-		const resolve = waiting.get(formID)
-		if (!resolve) return
-		const state = (await ctx.session.form.get({ sessionID, formID })).state
-		if (!state || state.status === "pending") return
-		waiting.delete(formID)
-		if (state.status === "cancelled") return resolve({ closed: true, message: state.message })
-		const answer = state.answer.reply
-		resolve({ closed: false, text: Array.isArray(answer) ? answer.join(", ") : String(answer ?? "") })
-	}
-	const events = ctx.event.subscribe({ types: ["form.replied", "form.cancelled"] })
-	const follow = (async () => {
-		for await (const event of events) {
-			if (!event.data.id || !event.data.sessionID) continue
-			await settle(event.data.sessionID, event.data.id).catch((error) => log("scope.error", { error: String(error) }))
+	// The instruction entry is what the model sees and storage is what the plugin reads; keep them in step.
+	const save = async (rootID: string, before: Scope | undefined, scope: Scope) => {
+		await entry.put({ sessionID: rootID, key: ENTRY, value: render(scope) })
+		try {
+			await ctx.storage.set(STORE + rootID, scope)
+		} catch (error) {
+			await (before
+				? entry.put({ sessionID: rootID, key: ENTRY, value: render(before) })
+				: entry.remove({ sessionID: rootID, key: ENTRY })
+			).catch(failed(rootID))
+			throw error
 		}
-	})()
-	void follow.catch((error) => log("scope.error", { error: String(error) }))
+	}
+
+	// Sessions whose user did not answer a form, with the user's last message then: until they write
+	// again, proposals are refused at once, as in away mode.
+	const unanswered = new Map<string, string>()
+
+	const forget = async (rootID: string) => {
+		unanswered.delete(rootID)
+		await Promise.all([ctx.storage.remove(STORE + rootID), ctx.storage.remove(NUDGES + rootID)])
+	}
+
+	// Open forms by ID, at most one per session.
+	const forms = new Map<string, { sessionID: string; finish(outcome: Outcome): void }>()
+	const asking = new Map<string, string>()
+
+	const lastUser = async (sessionID: string) =>
+		recent(await ctx.session.context({ sessionID }).catch(() => [] as readonly Message[])).userID
+
+	/** Ends the wait when the form is no longer open. */
+	const settle = async (formID: string) => {
+		const form = forms.get(formID)
+		if (!form) return
+		const outcome = readOutcome((await ctx.session.form.get({ sessionID: form.sessionID, formID })).state)
+		if (outcome) forms.get(formID)?.finish(outcome)
+	}
+
+	const follow = async () => {
+		const events = ctx.event.subscribe({ types: ["form.replied", "form.cancelled", "session.deleted"] })
+		for await (const event of events) {
+			const { id, sessionID } = event.data
+			if (event.type === "session.deleted") {
+				if (!sessionID) continue
+				const open = asking.get(sessionID)
+				if (open) forms.get(open)?.finish({ kind: "stopped" })
+				await forget(sessionID).catch(failed(sessionID))
+			} else if (id) await settle(id).catch(failed(sessionID))
+		}
+	}
+	void follow().catch(failed(undefined))
 
 	const ask = async (sessionID: string, before: Scope | undefined, after: Scope, signal?: AbortSignal) => {
 		const form = await ctx.session.form.create({
@@ -356,20 +453,65 @@ export async function setupScope(ctx: ScopeContext, settings: ScopeSettings) {
 				},
 			],
 		})
-		const reply = new Promise<Reply>((resolve) => waiting.set(form.id, resolve))
-		const stop = () => {
-			const resolve = waiting.get(form.id)
-			if (!resolve) return
-			waiting.delete(form.id)
-			resolve({ closed: true, message: "the agent stopped" })
-			void ctx.session.form
-				.cancel?.({ sessionID, formID: form.id, message: "The agent stopped." })
-				.catch((error) => log("scope.error", { error: String(error) }))
+		log("scope.asked", { session: sessionID, version: after.version, form: form.id })
+		const cancel = (message: string) =>
+			void Promise.resolve(ctx.session.form.cancel?.({ sessionID, formID: form.id, message })).catch(failed(sessionID))
+		return new Promise<Outcome>((resolve) => {
+			const stop = () => finish({ kind: "stopped" })
+			// Events can be missed, for example across a plugin reload, so the form is also read now and then.
+			const poll = setInterval(() => void settle(form.id).catch(failed(sessionID)), settings.pollMs ?? POLL_MS)
+			const expire = setTimeout(() => finish({ kind: "unanswered" }), (settings.askMinutes ?? ASK_MINUTES) * 60_000)
+			const finish = (outcome: Outcome) => {
+				if (forms.get(form.id)?.finish !== finish) return
+				forms.delete(form.id)
+				if (asking.get(sessionID) === form.id) asking.delete(sessionID)
+				clearInterval(poll)
+				clearTimeout(expire)
+				signal?.removeEventListener("abort", stop)
+				if (outcome.kind === "stopped") cancel("The agent stopped.")
+				if (outcome.kind === "unanswered") cancel("Not answered in time.")
+				resolve(outcome)
+			}
+			forms.set(form.id, { sessionID, finish })
+			asking.set(sessionID, form.id)
+			if (signal?.aborted) return stop()
+			signal?.addEventListener("abort", stop, { once: true })
+			// It may have been answered before the wait was registered.
+			void settle(form.id).catch(failed(sessionID))
+		})
+	}
+
+	const submit = async (input: unknown, sessionID: string, signal?: AbortSignal) => {
+		const session = await ctx.session.get({ sessionID })
+		if (session.parentID) return "Only the main session keeps a scope. Report this to your parent."
+		const current = await read(session.id)
+		const next = propose(input, current)
+		if (typeof next === "string") return `Not recorded: ${next}`
+		if (same(current, next)) return "The scope already says this."
+		if (asking.has(session.id)) return "Not recorded: an earlier scope proposal is still waiting for the user. Wait for its result."
+		// Claimed before the next await, so a parallel call cannot open a second form.
+		asking.set(session.id, "")
+		let outcome: Outcome
+		try {
+			if ((await settings.crew(session.id)).away) return AWAY
+			const silent = unanswered.get(session.id)
+			if (silent !== undefined) {
+				const user = await lastUser(session.id)
+				if (!user || user === silent) return AWAY
+				unanswered.delete(session.id)
+			}
+			outcome = await ask(session.id, current, next, signal)
+		} finally {
+			if (asking.get(session.id) === "") asking.delete(session.id)
 		}
-		if (signal?.aborted) stop()
-		else signal?.addEventListener("abort", stop, { once: true })
-		await settle(sessionID, form.id)
-		return reply.finally(() => signal?.removeEventListener("abort", stop))
+		if (outcome.kind !== "accepted") {
+			log("scope.rejected", { session: session.id, version: next.version, outcome: outcome.kind })
+			if (outcome.kind === "unanswered") unanswered.set(session.id, await lastUser(session.id))
+			return refusal(outcome)
+		}
+		await save(session.id, current, next)
+		log("scope.accepted", { session: session.id, version: next.version })
+		return `The user accepted scope version ${next.version}. It is now in your instructions.`
 	}
 
 	await ctx.tool.transform((editor) =>
@@ -379,31 +521,12 @@ export async function setupScope(ctx: ScopeContext, settings: ScopeSettings) {
 			description: DESCRIPTION,
 			input: INPUT,
 			execute: async (input: unknown, context: { sessionID: string; signal?: AbortSignal }) => {
-				const session = await ctx.session.get({ sessionID: context.sessionID })
-				if (session.parentID) return { content: "Only the main session keeps a scope. Report this to your parent." }
-				const current = await read(session.id)
-				const next = propose(input, current)
-				if (typeof next === "string") return { content: `Not recorded: ${next}` }
-				if (same(current, next)) return { content: "The scope already says this." }
-				if ((await settings.crew(session.id)).away)
-					return {
-						content:
-							"Not recorded: the user is away and only they can accept a scope. Keep working within the current scope and raise this change when they are back.",
-					}
-				const reply = await ask(session.id, current, next, context.signal)
-				if (!reply.closed && reply.text === ACCEPT) {
-					await save(session.id, next)
-					log("scope.accepted", { session: session.id, version: next.version })
-					return { content: `The user accepted scope version ${next.version}. It is now in your instructions.` }
+				try {
+					return { content: await submit(input, context.sessionID, context.signal) }
+				} catch (error) {
+					failed(context.sessionID)(error)
+					return { content: `Not recorded: the scope could not be saved (${String(error)}). ${KEEP}.` }
 				}
-				log("scope.rejected", { session: session.id, version: next.version, closed: reply.closed })
-				if (reply.closed)
-					return {
-						content: `Not recorded: the scope form was closed without an answer${reply.message ? ` (${reply.message})` : ""}. The current scope stands; continue within it, and do not propose this change again unless the user asks for it.`,
-					}
-				if (reply.text === REJECT || !reply.text)
-					return { content: "The user did not accept this scope; the current one stands. Ask what they want changed." }
-				return { content: `The user did not accept this scope and answered: ${reply.text}\nRevise it and propose it again.` }
 			},
 		}),
 	)
@@ -411,9 +534,14 @@ export async function setupScope(ctx: ScopeContext, settings: ScopeSettings) {
 	await ctx.tool.hook("execute.before", async (event) => {
 		if (event.tool !== TOOL) return
 		const input = event.input as { prompt?: unknown; sessionID?: unknown } | undefined
+		// A follow-up to a running member already has the rules.
 		if (typeof input?.prompt !== "string" || input.sessionID) return
-		const scope = await read(await settings.rootID(event.sessionID))
-		event.input = { ...input, prompt: withRules(input.prompt, scope) }
+		try {
+			const scope = await read(await settings.rootID(event.sessionID))
+			event.input = { ...input, prompt: withRules(input.prompt, scope) }
+		} catch (error) {
+			failed(event.sessionID)(error)
+		}
 	})
 
 	await ctx.command.transform((editor) =>
@@ -423,10 +551,12 @@ export async function setupScope(ctx: ScopeContext, settings: ScopeSettings) {
 			execute: async (input) => {
 				const rootID = await settings.rootID(input.sessionID)
 				const scope = await read(rootID)
+				// The host shows a command's error to the user, which is how the scope is displayed.
 				if (input.prompt.text.trim().toLowerCase() !== "clear")
 					throw new Error(scope ? `Scope v${scope.version}\n${body(scope)}` : "No scope is set for this session.")
-				await ctx.storage.remove(STORE + rootID)
-				await ctx.session.instructions.entry.remove({ sessionID: rootID, key: ENTRY })
+				await entry.remove({ sessionID: rootID, key: ENTRY })
+				await forget(rootID)
+				log("scope.cleared", { session: rootID })
 			},
 		}),
 	)
@@ -438,55 +568,66 @@ export async function setupScope(ctx: ScopeContext, settings: ScopeSettings) {
 			const scope = source ? await read(source) : undefined
 			if (scope) await ctx.storage.set(STORE + event.sessionID, scope)
 		} catch (error) {
-			log("scope.error", { session: event.sessionID, error: String(error) })
+			failed(event.sessionID)(error)
 		}
 	})
 
 	if (!settings.watch) return
 
-	const reviewer = async (rootID: string) => {
+	const reviewer = async (crew: Crew) => {
 		const { data: agents } = await ctx.agent.list()
 		const agent = agents.find((item) => item.id === REVIEWER)
-		const ref = agent ? modelOf(agent, await settings.crew(rootID)).model : undefined
+		const ref = agent ? modelOf(agent, crew).model : undefined
 		return ref ? parseModel(ref) : undefined
 	}
 
-	await ctx.session.hook("experimental.idle", async (event) => {
-		try {
-			const session = await ctx.session.get({ sessionID: event.sessionID })
-			if (session.parentID) return
-			const scope = await read(session.id)
-			if (!scope) return
-			// Its own subagents and jobs wake the session when they finish; a shell may run for good, such as a server.
-			if (event.background.some((work) => work.sessionID === session.id && work.kind !== "shell")) return
-			const turn = recent(await ctx.session.context({ sessionID: session.id }))
-			// The history ends at the latest compaction, so the count is kept until the user writes again.
-			const stored = readNudges(await ctx.storage.get(NUDGES + session.id))
-			const user = turn.userID || stored.user
-			const nudges = turn.userID && turn.userID !== stored.user ? turn.nudges : Math.max(stored.count, turn.nudges)
-			if (nudges >= MAX_NUDGES) return
-			const background = event.background.map((work) => `${work.kind} ${work.agent ?? work.command ?? ""}`.trim())
-			const crew = await settings.crew(session.id)
-			const model = await reviewer(session.id)
-			const result = await ctx.experimental.generate.text({
+	// Sessions being checked: the session stays busy during a check, and a second one would double the nudge.
+	const checking = new Set<string>()
+
+	const check = async (sessionID: string, work: readonly Background[]) => {
+		const scope = await read(sessionID)
+		if (!scope) return
+		// Its own subagents and jobs wake the session when they finish; a shell may run for good, such as a server.
+		if (work.some((item) => item.sessionID === sessionID && item.kind !== "shell")) return
+		const turn = recent(await ctx.session.context({ sessionID }))
+		const nudges = countNudges(readNudges(await ctx.storage.get(NUDGES + sessionID)), turn)
+		if (nudges.count >= MAX_NUDGES) return
+		const crew = await settings.crew(sessionID)
+		const model = await reviewer(crew)
+		const background = work.map((item) => `${item.kind} ${item.agent ?? item.command ?? ""}`.trim())
+		const result = await timeout(
+			ctx.experimental.generate.text({
 				prompt: judgePrompt(scope, turn, background, crew.away === true),
 				...(model ? { model } : {}),
-			})
-			const verdict = parseVerdict(result.text)
-			log("scope.check", { session: session.id, verdict: verdict?.verdict, reason: verdict?.reason, nudges })
-			if (verdict?.verdict !== "continue") return
-			await ctx.storage.set(NUDGES + session.id, { user, count: nudges + 1 })
-			// Without resume, a nudge sent while the session goes idle still runs, but one that arrives after the user
-			// stopped the session waits for their next message instead of restarting it.
-			await ctx.session.synthetic({
-				sessionID: session.id,
-				text: nudge(scope, verdict),
-				description: `Scope check: ${verdict.reason.slice(0, 120)}`,
-				metadata: { source: SOURCE },
-				resume: false,
-			})
+			}),
+			settings.judgeMs ?? JUDGE_MS,
+			"the scope check",
+		)
+		const verdict = parseVerdict(result.text)
+		log("scope.check", { session: sessionID, verdict: verdict?.verdict, reason: verdict?.reason, nudges: nudges.count })
+		if (verdict?.verdict !== "continue") return
+		await ctx.storage.set(NUDGES + sessionID, { user: nudges.user, count: nudges.count + 1 })
+		// Without resume, a nudge sent while the session goes idle still runs, but one that arrives after the user
+		// stopped the session waits for their next message instead of restarting it.
+		await ctx.session.synthetic({
+			sessionID,
+			text: nudge(scope, verdict),
+			description: `Scope check: ${verdict.reason.slice(0, 120)}`,
+			metadata: { source: SOURCE },
+			resume: false,
+		})
+	}
+
+	await ctx.session.hook("experimental.idle", async (event) => {
+		if (checking.has(event.sessionID)) return
+		checking.add(event.sessionID)
+		try {
+			const session = await ctx.session.get({ sessionID: event.sessionID })
+			if (!session.parentID) await check(session.id, event.background)
 		} catch (error) {
-			log("scope.error", { session: event.sessionID, error: String(error) })
+			failed(event.sessionID)(error)
+		} finally {
+			checking.delete(event.sessionID)
 		}
 	})
 }

@@ -86,6 +86,9 @@ function fake(
 		reply?: string
 		cancel?: boolean | string
 		pending?: boolean
+		askMinutes?: number
+		judge?: () => Promise<{ text: string }>
+		failStorage?: boolean
 		verdict?: string
 		messages?: Message[]
 		watch?: boolean
@@ -97,6 +100,8 @@ function fake(
 	const resumes: unknown[] = []
 	const cancelled: string[] = []
 	let messages = options.messages ?? [user("build it"), said("Next I will start.")]
+	let answered: string | undefined
+	let emit: (event: { type: string; data: { id?: string; sessionID?: string } }) => void = () => undefined
 	const forms: { title: string; description: string }[] = []
 	const judged: { prompt: string; model?: unknown }[] = []
 	const hooks: {
@@ -124,7 +129,9 @@ function fake(
 				},
 				get: async () => ({
 					id: "form1",
-					state: options.pending
+					state: answered
+						? { status: "answered" as const, answer: { reply: answered } }
+						: options.pending
 						? { status: "pending" as const }
 						: options.cancel
 							? { status: "cancelled" as const, message: typeof options.cancel === "string" ? options.cancel : undefined }
@@ -142,7 +149,10 @@ function fake(
 		},
 		storage: {
 			get: async (key) => storage.get(key),
-			set: async (key, value) => void storage.set(key, value),
+			set: async (key, value) => {
+				if (options.failStorage) throw new Error("disk full")
+				storage.set(key, value)
+			},
 			remove: async (key) => void storage.delete(key),
 		},
 		tool: {
@@ -150,11 +160,17 @@ function fake(
 			hook: async (_name, callback) => void (hooks.before = callback),
 		},
 		command: { transform: async (callback) => callback({ add: (value) => void (command = value) }) },
-		event: { subscribe: () => (async function* () {})() },
+		event: {
+			subscribe: () =>
+				(async function* () {
+					while (true) yield await new Promise<{ type: string; data: { id?: string; sessionID?: string } }>((resolve) => (emit = resolve))
+				})(),
+		},
 		experimental: {
 			generate: {
 				text: async (input) => {
 					judged.push(input)
+					if (options.judge) return options.judge()
 					return { text: options.verdict ?? '{"verdict":"continue","reason":"work remains","next":"start"}' }
 				},
 			},
@@ -162,6 +178,9 @@ function fake(
 	}
 	const ready = setupScope(ctx, {
 		watch: options.watch ?? true,
+		askMinutes: options.askMinutes,
+		pollMs: 20,
+		judgeMs: 50,
 		rootID: async (sessionID) => (sessionID === "child" ? "root" : sessionID),
 		crew: async () => ({ ...emptyCrew(), away: options.away ?? false }),
 		log: () => undefined,
@@ -175,6 +194,8 @@ function fake(
 		forms,
 		judged,
 		setMessages: (next: Message[]) => void (messages = next),
+		answer: (reply: string) => void (answered = reply),
+		emit: (event: { type: string; data: { id?: string; sessionID?: string } }) => emit(event),
 		fork: async (sessionID: string) => (await ready, hooks.fork!({ sessionID })),
 		set: async (input: unknown, sessionID = "root", signal?: AbortSignal) =>
 			(await ready, tool!.execute(input, { sessionID, signal })),
@@ -209,13 +230,66 @@ describe("scope tool", () => {
 		expect(host.storage.size).toBe(0)
 	})
 
+	test("an answer is found even when its event is missed", async () => {
+		const host = fake({ pending: true })
+		const call = host.set({ goal: "g" })
+		await new Promise((resolve) => setTimeout(resolve, 5))
+		host.answer("Accept")
+		expect((await call).content).toContain("accepted scope version 1")
+	}, 10_000)
+
+	test("an unanswered form times out and the agent keeps working", async () => {
+		const host = fake({ pending: true, askMinutes: 0.0005 })
+		const result = await host.set({ goal: "g" })
+		expect(result.content).toContain("seems to be away")
+		expect(result.content).toContain("Keep working within the current scope")
+		expect(host.cancelled).toEqual(["form1"])
+		expect(host.storage.size).toBe(0)
+	})
+
+	test("after an unanswered form, proposals are refused at once until the user writes", async () => {
+		const host = fake({ pending: true, askMinutes: 0.0005, messages: [{ id: "u1", type: "user", text: "go" }] })
+		await host.set({ goal: "g" })
+		const started = Date.now()
+		expect((await host.set({ goal: "g2" })).content).toContain("the user is away")
+		expect(Date.now() - started).toBeLessThan(25)
+		expect(host.forms.length).toBe(1)
+		host.setMessages([{ id: "u2", type: "user", text: "back" }])
+		host.answer("Accept")
+		expect((await host.set({ goal: "g2" })).content).toContain("accepted scope version 1")
+	})
+
+	test("a second proposal while one is open does not open another form", async () => {
+		const host = fake({ pending: true })
+		const first = host.set({ goal: "g" })
+		await new Promise((resolve) => setTimeout(resolve, 5))
+		expect((await host.set({ goal: "other" })).content).toContain("still waiting for the user")
+		expect(host.forms.length).toBe(1)
+		host.answer("accept")
+		expect((await first).content).toContain("accepted scope version 1")
+	})
+
+	test("a failed save leaves no half-recorded scope", async () => {
+		const host = fake({ failStorage: true })
+		expect((await host.set({ goal: "g" })).content).toContain("could not be saved")
+		expect(host.entries.size).toBe(0)
+	})
+
+	test("a deleted session drops its scope and its open form", async () => {
+		const host = fake()
+		await host.set({ goal: "g" })
+		host.emit({ type: "session.deleted", data: { sessionID: "root" } })
+		await new Promise((resolve) => setTimeout(resolve, 5))
+		expect(host.storage.size).toBe(0)
+	})
+
 	test("stopping the agent cancels its open form", async () => {
 		const host = fake({ pending: true })
 		const stop = new AbortController()
 		const call = host.set({ goal: "g" }, "root", stop.signal)
 		await new Promise((resolve) => setTimeout(resolve, 5))
 		stop.abort()
-		expect((await call).content).toContain("the agent stopped")
+		expect((await call).content).toContain("stopped before the user answered")
 		expect(host.cancelled).toEqual(["form1"])
 		expect(host.storage.size).toBe(0)
 	})
@@ -306,6 +380,29 @@ describe("scope check", () => {
 		host.setMessages([{ id: "u2", type: "user", text: "more" }, said("y")])
 		await host.idle()
 		expect(host.synthetic.length).toBe(MAX_NUDGES + 1)
+	})
+
+	test("a reviewer that never answers does not hold the session", async () => {
+		const host = fake({ judge: () => new Promise(() => undefined) })
+		await host.set({ goal: "g" })
+		await host.idle()
+		expect(host.synthetic).toEqual([])
+	})
+
+	test("overlapping checks of one session nudge once", async () => {
+		const host = fake()
+		await host.set({ goal: "g" })
+		await Promise.all([host.idle(), host.idle()])
+		expect(host.synthetic.length).toBe(1)
+	})
+
+	test("clearing the scope also clears its nudge count", async () => {
+		const host = fake()
+		await host.set({ goal: "g" })
+		await host.idle()
+		await host.command("clear")
+		expect(host.storage.size).toBe(0)
+		expect(host.entries.size).toBe(0)
 	})
 
 	test("in away mode the reviewer is told the user is away", async () => {
