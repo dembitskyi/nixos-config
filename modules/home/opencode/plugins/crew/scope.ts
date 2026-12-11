@@ -23,6 +23,7 @@ export interface Message {
 }
 
 export const SCOPE_TOOL = "scope_set"
+export const CLEAR_COMMAND = "scope-clear"
 export const ENTRY = "scope"
 export const SOURCE = "crew-scope"
 export const STORE = "crew/scope/"
@@ -41,6 +42,7 @@ const JUDGE_MS = 120_000
 export const DESCRIPTION = [
 	"Records the scope agreed with the user for this session: the goal, the standing rules, what done means, and the decisions made.",
 	"The user sees the change and accepts or corrects it; only an accepted scope takes effect.",
+	"The form shows a short view, so state the scope or the change in your message before you call this.",
 	"The accepted scope stays in your instructions through context compaction, and its rules are given to every subagent you launch.",
 	"Call it once the user's request is clear enough to state, and again whenever the conversation changes the goal, a rule, the done criteria, or settles a decision. Always pass the complete scope, not a delta.",
 	"Keep it short: one or two sentences for the goal and one line per item. Drop decisions that no longer matter.",
@@ -125,6 +127,29 @@ export function changes(before: Scope | undefined, after: Scope) {
 		...next.map((line) => (kept.has(line) ? `  ${line}` : `+ ${line}`)),
 		...old.filter((line) => !present.has(line)).map((line) => `- ${line}`),
 	].join("\n")
+}
+
+// The terminal client wraps a form's text at about 78 columns.
+const FORM_LINES = 10
+const FORM_WIDTH = 72
+
+/** The form's text: short enough for one screen, changed lines first when the scope is long. */
+export function preview(before: Scope | undefined, after: Scope) {
+	const all = changes(before, after).split("\n")
+	const changed = before ? all.filter((line) => !line.startsWith("  ")) : all
+	const lines = all.length <= FORM_LINES ? all : changed
+	const shown = lines.slice(0, FORM_LINES).map((line) => (line.length > FORM_WIDTH ? `${line.slice(0, FORM_WIDTH - 1)}…` : line))
+	const hidden = all.length - shown.length
+	if (hidden <= 0) return shown.join("\n")
+	const what = before && lines === changed && lines.length <= FORM_LINES ? "unchanged lines" : "more lines"
+	return [...shown, `(${hidden} ${what} not shown; the full text is in the agent's message${before ? " and in /scope" : ""})`].join("\n")
+}
+
+/** The scope's lines as shown to the user, from the text kept in the session's instructions. */
+export function shown(entry: string) {
+	const lines = entry.split("\n")
+	const start = lines.findIndex((line) => line.startsWith("Goal: "))
+	return start === -1 ? [] : lines.slice(start)
 }
 
 export function withRules(prompt: string, scope: Scope | undefined) {
@@ -443,7 +468,7 @@ export async function setupScope(ctx: ScopeContext, settings: ScopeSettings) {
 				{
 					key: "reply",
 					title: before ? `Scope v${after.version}` : "Scope",
-					description: changes(before, after),
+					description: preview(before, after),
 					type: "string",
 					options: [
 						{ value: ACCEPT, label: ACCEPT, description: "Work to this scope" },
@@ -546,14 +571,10 @@ export async function setupScope(ctx: ScopeContext, settings: ScopeSettings) {
 
 	await ctx.command.transform((editor) =>
 		editor.add({
-			name: "scope",
-			description: "show the agreed scope [clear]",
+			name: CLEAR_COMMAND,
+			description: "forget the agreed scope of this session",
 			execute: async (input) => {
 				const rootID = await settings.rootID(input.sessionID)
-				const scope = await read(rootID)
-				// The host shows a command's error to the user, which is how the scope is displayed.
-				if (input.prompt.text.trim().toLowerCase() !== "clear")
-					throw new Error(scope ? `Scope v${scope.version}\n${body(scope)}` : "No scope is set for this session.")
 				await entry.remove({ sessionID: rootID, key: ENTRY })
 				await forget(rootID)
 				log("scope.cleared", { session: rootID })

@@ -31,6 +31,7 @@ import {
 	withCrew,
 	withRules,
 } from "./policy"
+import { CLEAR_COMMAND, ENTRY, shown } from "./scope"
 
 type LocationRef = Record<string, unknown>
 
@@ -69,6 +70,8 @@ interface SessionEvents {
 	"session.deleted": { sessionID: string }
 }
 
+type ScopeEntries = readonly { key: string; value: string }[]
+
 export interface TuiContext {
 	readonly options: Readonly<Record<string, unknown>>
 	readonly location: LocationRef | undefined
@@ -77,6 +80,14 @@ export interface TuiContext {
 			get(input: { sessionID: string }): Promise<SessionInfo>
 			update(input: { sessionID: string; metadata?: Record<string, unknown>; permissions?: Rule[] }): Promise<unknown>
 			switchModel?(input: { sessionID: string; model: ModelRef }): Promise<unknown>
+			command?(input: { sessionID: string; name: string; text: string }): Promise<unknown>
+		}
+		experimental?: {
+			session?: {
+				instructions?: {
+					entry?: { list(input: { sessionID: string }): Promise<ScopeEntries | { data: ScopeEntries }> }
+				}
+			}
 		}
 		agent: { list(input: { location: LocationRef }): Promise<{ data: AgentInfo[] }> }
 		model: { list(input: { location: LocationRef }): Promise<{ data: ModelInfo[] }> }
@@ -569,6 +580,70 @@ export async function open(
 	}
 }
 
+// The select dialog shows about this many characters of a row.
+const ROW = 50
+
+/** A line as dialog rows, broken at spaces, with the following rows indented. */
+export function wrap(line: string) {
+	const rows: string[] = []
+	let row = ""
+	for (const word of line.split(" ")) {
+		const next = row ? `${row} ${word}` : word
+		if (row && next.length > ROW) {
+			rows.push(row)
+			row = `  ${word}`
+		} else row = next
+	}
+	return [...rows, row]
+}
+
+/** `/scope`: shows the agreed scope in a list that scrolls, with the way to forget it. */
+export async function openScope(context: TuiContext) {
+	const route = context.ui.router.current()
+	if (route.type !== "session" || !route.sessionID) {
+		context.ui.toast.show({ message: "Open a session first.", variant: "warning" })
+		return
+	}
+	const root = context.data.session.root(route.sessionID)
+	try {
+		const listed = await context.client.experimental?.session?.instructions?.entry?.list({ sessionID: root })
+		if (!listed) throw new Error("this OpenCode cannot read the scope")
+		const entries = "data" in listed ? listed.data : listed
+		const lines = shown(entries.find((item) => item.key === ENTRY)?.value ?? "")
+		if (lines.length === 0) {
+			context.ui.toast.show({ message: "No scope is set for this session.", variant: "info" })
+			return
+		}
+		let category = "Scope"
+		const options = lines.flatMap((line, index) => {
+			const heading = !line.startsWith("- ") && !line.startsWith("Goal: ") && line.endsWith(":")
+			if (heading) category = line.slice(0, -1)
+			return heading ? [] : wrap(line).map((title, part) => ({ title, value: `line${index}.${part}`, category }))
+		})
+		const picked = await context.ui.dialog.select<string>({
+			title: "Scope",
+			options: [
+				...options,
+				{ title: "Forget this scope", value: "clear", description: "The agent works without one until a new scope is accepted", category: "Actions" },
+			],
+		})
+		if (picked !== "clear") return
+		const sure = await context.ui.dialog.select<boolean>({
+			title: "Forget this scope?",
+			options: [
+				{ title: "Keep it", value: false },
+				{ title: "Forget it", value: true },
+			],
+		})
+		if (!sure) return
+		if (!context.client.session.command) throw new Error("this OpenCode cannot run commands")
+		await context.client.session.command({ sessionID: root, name: CLEAR_COMMAND, text: "" })
+		context.ui.toast.show({ message: "Scope forgotten.", variant: "success" })
+	} catch (error) {
+		context.ui.toast.show({ message: `Scope failed: ${String(error)}`, variant: "error" })
+	}
+}
+
 export default {
 	id: "crew",
 	setup(context: TuiContext) {
@@ -591,6 +666,15 @@ export default {
 							palette: true,
 							slash: { name: "crew" },
 							run: () => void open(context, presets, fallback, idle),
+						},
+						{
+							id: "crew.scope",
+							title: "Scope",
+							description: "The scope agreed for this session",
+							group: "Session",
+							palette: true,
+							slash: { name: "scope" },
+							run: () => void openScope(context),
 						},
 					],
 				}))

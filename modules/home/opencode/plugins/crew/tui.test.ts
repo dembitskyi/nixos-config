@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import { type AgentInfo, KEY, type ModelRef, type Presets, type Rule } from "./policy"
-import { type FallbackOptions, open, type SessionInfo, type TuiContext, watch } from "./tui"
+import { type FallbackOptions, open, openScope, type SessionInfo, type TuiContext, watch } from "./tui"
 
 type Select = TuiContext["ui"]["dialog"]["select"]
 type Toast = { message: string; variant?: string }
@@ -565,5 +565,70 @@ describe("idle compaction", () => {
 
 		expect(seen).toEqual({ row: "Off", current: "off" })
 		expect(run.updates).toHaveLength(0)
+	})
+})
+
+describe("/scope", () => {
+	const entry = "Scope agreed with the user (version 2). It outranks any summary.\nWork only toward this goal.\n\nGoal: Build it\nRules:\n- Never commit\nDone when:\n- tests pass"
+	const view = (value: string | undefined, picks: unknown[]) => {
+		const seen: { title: string; rows: { title: string; category?: string }[] }[] = []
+		const commands: unknown[] = []
+		const run = fake({
+			select: async (options) => {
+				seen.push({ title: options.title, rows: options.options.map((row) => ({ title: row.title, category: row.category })) })
+				return picks.shift() as never
+			},
+		})
+		const context: TuiContext = {
+			...run.context,
+			client: {
+				...run.context.client,
+				session: { ...run.context.client.session, command: async (input) => void commands.push(input) },
+				experimental: {
+					session: { instructions: { entry: { list: async () => (value ? [{ key: "scope", value }] : []) } } },
+				},
+			},
+		}
+		return { run, context, seen, commands }
+	}
+
+	test("lists the scope under its sections", async () => {
+		const { context, seen, commands } = view(entry, [undefined])
+		await openScope(context)
+		expect(seen[0]?.rows).toEqual([
+			{ title: "Goal: Build it", category: "Scope" },
+			{ title: "- Never commit", category: "Rules" },
+			{ title: "- tests pass", category: "Done when" },
+			{ title: "Forget this scope", category: "Actions" },
+		])
+		expect(commands).toEqual([])
+	})
+
+	test("long lines continue on the next rows", async () => {
+		const long = `Goal: ${"word ".repeat(25).trim()}`
+		const { context, seen } = view(`header\n\n${long}`, [undefined])
+		await openScope(context)
+		const rows = seen[0]?.rows.slice(0, -1).map((row) => row.title) ?? []
+		expect(rows.length).toBe(3)
+		expect(rows.every((row) => row.length <= 50)).toBe(true)
+		expect(rows.map((row) => row.trim()).join(" ")).toBe(long)
+	})
+
+	test("says so when there is none", async () => {
+		const { run, context, seen } = view(undefined, [])
+		await openScope(context)
+		expect(seen).toEqual([])
+		expect(run.toasts).toEqual([{ message: "No scope is set for this session.", variant: "info" }])
+	})
+
+	test("forgets the scope only after confirming", async () => {
+		const kept = view(entry, ["clear", false])
+		await openScope(kept.context)
+		expect(kept.commands).toEqual([])
+
+		const gone = view(entry, ["clear", true])
+		await openScope(gone.context)
+		expect(gone.commands).toEqual([{ sessionID: "root", name: "scope-clear", text: "" }])
+		expect(gone.run.toasts.at(-1)?.message).toBe("Scope forgotten.")
 	})
 })

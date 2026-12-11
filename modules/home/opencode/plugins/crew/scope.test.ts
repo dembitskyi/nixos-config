@@ -7,6 +7,7 @@ import {
 	MAX_NUDGES,
 	type Message,
 	parseVerdict,
+	preview,
 	propose,
 	recent,
 	render,
@@ -14,6 +15,7 @@ import {
 	type Scope,
 	type ScopeContext,
 	setupScope,
+	shown,
 	SOURCE,
 	STORE,
 	withRules,
@@ -50,6 +52,25 @@ describe("scope text", () => {
 			["  Goal: Build the widget", "  Rules:", "  - Never commit", "+ - Use tabs", "- Done when:", "- - tests pass"].join("\n"),
 		)
 		expect(changes(undefined, scope)).toBe("Goal: Build the widget\nRules:\n- Never commit\nDone when:\n- tests pass")
+	})
+
+	test("the form's text fits one screen", () => {
+		const rules = Array.from({ length: 20 }, (_, index) => `rule ${index} ${"x".repeat(150)}`)
+		const big: Scope = { goal: "g", rules, done: [], decisions: [], version: 1 }
+		const first = preview(undefined, big).split("\n")
+		expect(first.length).toBe(11)
+		expect(Math.max(...first.slice(0, -1).map((line) => line.length))).toBe(72)
+		expect(first.at(-1)).toBe("(12 more lines not shown; the full text is in the agent's message)")
+
+		const next: Scope = { ...big, rules: [...rules.slice(1), "new rule"], version: 2 }
+		expect(preview(big, next).split("\n")).toEqual([
+			"+ - new rule",
+			`- - rule 0 ${"x".repeat(60)}…`,
+			"(21 unchanged lines not shown; the full text is in the agent's message and in /scope)",
+		])
+		expect(preview(scope, { ...scope, rules: ["Never commit", "Use tabs"], version: 2 })).toBe(
+			changes(scope, { ...scope, rules: ["Never commit", "Use tabs"], version: 2 }),
+		)
 	})
 
 	test("subagent briefs get the rules only", () => {
@@ -335,12 +356,12 @@ describe("scope tool", () => {
 		expect(await host.brief({ agent: "x", prompt: "More", sessionID: "s1" })).toEqual({ agent: "x", prompt: "More", sessionID: "s1" })
 	})
 
-	test("/scope shows and clears", async () => {
+	test("the clear command forgets the scope, and is harmless without one", async () => {
 		const host = fake()
-		expect(host.command("")).rejects.toThrow("No scope is set")
+		await host.command("")
 		await host.set({ goal: "g" })
-		expect(host.command("")).rejects.toThrow("Scope v1\nGoal: g")
-		await host.command("clear")
+		expect(shown(host.entries.get(ENTRY) ?? "")).toEqual(["Goal: g"])
+		await host.command("")
 		expect(host.entries.size).toBe(0)
 		expect(host.storage.size).toBe(0)
 	})
