@@ -40,6 +40,7 @@
         opencode = opencode.overrideAttrs (old: {
           patches = (old.patches or [ ]) ++ [
             ../patches/opencode-plugin-model-set.diff
+            ../patches/opencode-plugin-form-location.diff
           ];
           # build.ts re-exports `extension`/`subprotocol` from "ws", which only
           # bun >= 1.4.4's built-in ws provides; the nix bun (1.4.2) lacks them and

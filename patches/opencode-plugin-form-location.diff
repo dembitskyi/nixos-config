@@ -1,0 +1,20 @@
+diff --git a/packages/core/src/plugin/host.ts b/packages/core/src/plugin/host.ts
+index dbf6c33a08..3091f93803 100644
+--- a/packages/core/src/plugin/host.ts
++++ b/packages/core/src/plugin/host.ts
+@@ -125,12 +125,14 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
+       )
+ 
+   // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
++  // A promise plugin's call runs outside the Location's fiber, so the Location is provided here: clients drop
++  // unlocated `form.created` events, and the form would only show in a client opened afterwards.
+   const sessionForms = <A, E, R>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E, R>) =>
+     Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
+       Effect.flatMap(sessions.get),
+       Effect.flatMap((session) =>
+         isCurrentLocation(session.location)
+-          ? use(forms)
++          ? use(forms).pipe(Effect.provideService(Location.Service, location))
+           : Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location))),
+       ),
+     )
