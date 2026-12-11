@@ -24,8 +24,8 @@
         # bump and drop this once upstream's hashes match.
         nodeModulesHash =
           {
-            aarch64-linux = "sha256-aYIkUpvJG2FHjcTfQaeuMZR+I89cqMCtXvZ26rnbQPY=";
-            x86_64-linux = "sha256-At902X9Dxopt9Z2oHelDXwb9mgM9wPpI44UlQApLVYg=";
+            aarch64-linux = "sha256-kMJT+JS4PHtnV42JpjNrNETRMwcJhG7f2U4n7jb0Nyc=";
+            x86_64-linux = "sha256-DnYqeOBQPbAoC2X6xAHTzvKLSrX3ns3y6Asi9fpJAu8=";
           }
           .${system} or null;
         opencode =

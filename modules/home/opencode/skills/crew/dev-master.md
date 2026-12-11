@@ -5,7 +5,7 @@ description: When to escalate very tough problems (elusive bugs, concurrency, pe
 
 # dev-master
 
-Escalation developer on the strongest model with the deepest reasoning. It is slow and expensive, so use it where it ends a failing loop, not for routine work.
+Escalation developer, usually on the strongest model with the deepest reasoning. It is slow and expensive, so use it where it ends a failing loop, not for routine work. Compare its model with yours in the `subagent` tool: when they are the same, it brings a clean context and a fresh start from the evidence, not more capability.
 
 ## Escalate when
 

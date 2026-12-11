@@ -1,6 +1,7 @@
 // `/crew` terminal side (OpenCode V2 CLI plugin): lists the session's subagents with
 // access and model, edits them for this session tree, and offers the Away switch,
-// presets (Nix `crewPresets`) and the fallback chain the server follows.
+// idle compaction of the main session, presets (Nix `crewPresets`) and the
+// fallback chain the server follows.
 import {
 	type Access,
 	type AgentInfo,
@@ -11,6 +12,9 @@ import {
 	emptyCrew,
 	fallbackText,
 	formatModel,
+	IDLE_LEVELS,
+	idleThreshold,
+	isPercent,
 	KEY,
 	type ModelRef,
 	modelOf,
@@ -133,6 +137,23 @@ export interface FallbackOptions {
 
 const NO_FALLBACK: FallbackOptions = { chains: {}, minutes: 30 }
 
+export interface IdleOptions {
+	minutes: number
+	// The threshold of sessions that never chose one, in percent.
+	threshold?: number
+}
+
+const NO_IDLE: IdleOptions = { minutes: 4 }
+
+export function readIdleOptions(options: Readonly<Record<string, unknown>>): IdleOptions {
+	const minutes = options.idleCompactMinutes
+	const threshold = options.idleCompact
+	return {
+		minutes: typeof minutes === "number" && minutes > 0 ? minutes : NO_IDLE.minutes,
+		threshold: isPercent(threshold) ? threshold : undefined,
+	}
+}
+
 export function readFallbackOptions(options: Readonly<Record<string, unknown>>): FallbackOptions {
 	const minutes = options.fallbackMinutes
 	return {
@@ -154,6 +175,7 @@ type Choice =
 	| { kind: "all"; delegation: Access }
 	| { kind: "preset" }
 	| { kind: "away" }
+	| { kind: "idle" }
 	| { kind: "fallback" }
 	| { kind: "reset" }
 
@@ -274,6 +296,32 @@ function fallbackState(crew: Crew, fallback: FallbackOptions, chain: string | un
 }
 
 /** Picks the fallback chain; changing it keeps a running fallback, Off ends it where it is. */
+function idleState(crew: Crew, idle: IdleOptions) {
+	const threshold = idleThreshold(crew, idle.threshold)
+	return threshold === undefined ? "Off" : `Over ${threshold}% full, after ${idle.minutes} min idle`
+}
+
+async function editIdle(context: TuiContext, crew: Crew, idle: IdleOptions) {
+	const levels = [...new Set([...IDLE_LEVELS, ...(idle.threshold ? [idle.threshold] : [])])].sort((a, b) => a - b)
+	const picked = await context.ui.dialog.select<number | "off">({
+		title: "Idle compaction",
+		current: idleThreshold(crew, idle.threshold) ?? "off",
+		options: [
+			{ title: "Off", value: "off", description: "Keep the whole context through breaks" },
+			...levels.map((level) => ({
+				title: `Over ${level}% full`,
+				value: level,
+				description: `Compact the main session after ${idle.minutes} min idle when its context is over ${level}% full`,
+			})),
+		],
+	})
+	if (picked === undefined) return undefined
+	return {
+		crew: { ...crew, idleCompact: picked === "off" ? false : picked },
+		summary: picked === "off" ? "idle compaction off" : `idle compaction over ${picked}% full`,
+	} satisfies Change
+}
+
 async function editFallback(context: TuiContext, crew: Crew, fallback: FallbackOptions, chain: string | undefined) {
 	const picked = await context.ui.dialog.select({
 		title: "Fallback",
@@ -307,6 +355,7 @@ async function edit(
 	state: State,
 	presets: Presets,
 	fallback: FallbackOptions,
+	idle: IdleOptions,
 ): Promise<Change | undefined> {
 	const { crew } = state
 	const chain = selectedChain(crew, fallback.chains, fallback.defaultChain)
@@ -345,6 +394,12 @@ async function edit(
 				title: "Away",
 				value: { kind: "away" },
 				description: crew.away ? "On: no questions, approvals granted" : "Off",
+				category: "Session",
+			},
+			{
+				title: "Idle compaction",
+				value: { kind: "idle" },
+				description: idleState(crew, idle),
 				category: "Session",
 			},
 			...(Object.keys(fallback.chains).length > 0
@@ -399,6 +454,8 @@ async function edit(
 				crew: { ...crew, away: crew.away ? undefined : true },
 				summary: crew.away ? "away off" : "away on: no questions, approvals granted",
 			} satisfies Change
+		case "idle":
+			return editIdle(context, crew, idle)
 		case "fallback":
 			return editFallback(context, crew, fallback, chain)
 		case "reset":
@@ -462,7 +519,12 @@ export function watch(context: TuiContext, minutes: number) {
 	}
 }
 
-export async function open(context: TuiContext, presets: Presets, fallback: FallbackOptions = NO_FALLBACK) {
+export async function open(
+	context: TuiContext,
+	presets: Presets,
+	fallback: FallbackOptions = NO_FALLBACK,
+	idle: IdleOptions = NO_IDLE,
+) {
 	const route = context.ui.router.current()
 	if (route.type !== "session" || !route.sessionID) {
 		context.ui.toast.show({ message: "Open a session first.", variant: "warning" })
@@ -476,7 +538,7 @@ export async function open(context: TuiContext, presets: Presets, fallback: Fall
 			context.client.agent.list({ location }),
 		])
 		const state = { crew: readCrew(session.metadata?.[KEY]), session, agents }
-		const change = await edit(context, location, state, presets, fallback)
+		const change = await edit(context, location, state, presets, fallback, idle)
 		if (!change) return
 		if (change.root) await checkModel(context, location, change.root)
 		remember(root, change.crew)
@@ -512,6 +574,7 @@ export default {
 	setup(context: TuiContext) {
 		const presets = readPresets(context.options.presets)
 		const fallback = readFallbackOptions(context.options)
+		const idle = readIdleOptions(context.options)
 		const stop = Object.keys(fallback.chains).length > 0 ? watch(context, fallback.minutes) : undefined
 		// Keymap layers need the app's keymap provider, so register from an app slot.
 		context.ui.slot({
@@ -527,7 +590,7 @@ export default {
 							group: "Session",
 							palette: true,
 							slash: { name: "crew" },
-							run: () => void open(context, presets, fallback),
+							run: () => void open(context, presets, fallback, idle),
 						},
 					],
 				}))

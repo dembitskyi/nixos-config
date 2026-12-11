@@ -10,11 +10,13 @@ Developer subagent on a strong model, for work that needs judgment: designing wi
 ## Use it for
 
 - Features that need design choices within a settled direction, refactors across modules, and bugs whose cause still has to be found.
+- Long or noisy work, such as debugging with many runs, whose output would crowd your context.
 - Work dev-junior failed or got wrong.
 
 ## Not for
 
-- Fully specified or mechanical edits: dev-junior is faster and cheaper.
+- Fully specified or mechanical edits: dev-junior is cheaper.
+- Changes tied to details of the conversation that a brief would lose, or that take a handful of tool calls: do them yourself.
 - Open choices between approaches (ask critic first), or problems that already resisted a serious attempt (dev-master).
 
 ## Brief

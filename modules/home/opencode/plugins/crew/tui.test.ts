@@ -525,3 +525,45 @@ describe("fallback", () => {
 		expect(stopped).toBe(2)
 	})
 })
+
+describe("idle compaction", () => {
+	const answer =
+		(picked: unknown, seen: { row?: string; current?: unknown } = {}): Select =>
+		async (options) => {
+			if (options.title === "Crew") {
+				const row = options.options.find((option) => (option.value as { kind: string }).kind === "idle")
+				seen.row = row?.description
+				return row?.value
+			}
+			seen.current = options.current
+			return picked as never
+		}
+	const saved = (run: ReturnType<typeof fake>) => run.updates[0]?.metadata?.[KEY] as Record<string, unknown> | undefined
+
+	test("stores the chosen threshold and shows the configured one", async () => {
+		const seen: { row?: string; current?: unknown } = {}
+		const run = fake({ select: answer(60, seen) })
+		await open(run.context, presets, undefined, { minutes: 4, threshold: 45 })
+
+		expect(seen).toEqual({ row: "Over 45% full, after 4 min idle", current: 45 })
+		expect(saved(run)?.idleCompact).toBe(60)
+		expect(run.toasts.at(-1)?.message).toBe("Crew: idle compaction over 60% full")
+	})
+
+	test("turning it off is stored, so a configured default no longer applies", async () => {
+		const run = fake({ select: answer("off") })
+		await open(run.context, presets, undefined, { minutes: 4, threshold: 45 })
+
+		expect(saved(run)?.idleCompact).toBe(false)
+		expect(run.toasts.at(-1)?.message).toBe("Crew: idle compaction off")
+	})
+
+	test("is off without a configured threshold", async () => {
+		const seen: { row?: string; current?: unknown } = {}
+		const run = fake({ select: answer(undefined, seen) })
+		await open(run.context, presets)
+
+		expect(seen).toEqual({ row: "Off", current: "off" })
+		expect(run.updates).toHaveLength(0)
+	})
+})

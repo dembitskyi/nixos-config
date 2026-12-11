@@ -16,6 +16,8 @@ import {
 	type Forbidden,
 	formatModel,
 	homeCrew,
+	idleThreshold,
+	isPercent,
 	KEY,
 	leftProvider,
 	type ModelRef,
@@ -38,6 +40,8 @@ import {
 	usesProvider,
 	withCrew,
 } from "./policy"
+import { type CompactContext, setupIdleCompaction } from "./compact"
+import { SCOPE_TOOL, type ScopeContext, setupScope } from "./scope"
 
 interface SessionInfo {
 	readonly id: string
@@ -433,6 +437,7 @@ export default {
 			// Children copy the root's session rules when created, but /crew only
 			// steers the root, so they keep their configured access.
 			const effective = session.parentID ? configured : available(agents, [...own, ...(session.permissions ?? [])])
+			if (session.parentID) delete event.tools[SCOPE_TOOL]
 			const tool = event.tools[TOOL]
 			if (tool && effective.length === 0) delete event.tools[TOOL]
 			else if (tool) tool.description = toolDescription(tool.description, effective, crew, formatModel(event.model))
@@ -456,6 +461,24 @@ export default {
 		})
 
 		const settings = fallbackSettings(ctx.options)
+		const scoped = ctx as unknown as Partial<ScopeContext>
+		if (ctx.options?.scope !== false && scoped.session?.instructions && scoped.session.form && scoped.experimental)
+			await setupScope(scoped as ScopeContext, {
+				watch: ctx.options?.scopeWatch !== false,
+				rootID: async (sessionID) => (await rootOf(ctx, await ctx.session.get({ sessionID }))).id,
+				crew: async (rootID) => rootCrew(ctx, await ctx.session.get({ sessionID: rootID })),
+				log: settings.log,
+			})
+		const compacting = ctx as unknown as Partial<CompactContext>
+		const minutes = ctx.options?.idleCompactMinutes
+		const idle = ctx.options?.idleCompact
+		const configured = isPercent(idle) ? idle : undefined
+		if (compacting.session?.compact && compacting.model?.list)
+			await setupIdleCompaction(compacting as CompactContext, {
+				minutes: typeof minutes === "number" && minutes > 0 ? minutes : 4,
+				threshold: async (rootID) => idleThreshold(await rootCrew(ctx, await ctx.session.get({ sessionID: rootID })), configured),
+				log: settings.log,
+			})
 		if (Object.keys(settings.chains).length === 0) return
 		const fallback = fallbacks(ctx, settings)
 		await ctx.session.hook("retry", fallback.retry)

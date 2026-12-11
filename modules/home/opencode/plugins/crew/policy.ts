@@ -17,6 +17,8 @@ export interface Crew {
 	// Stored by the version before named chains: on, with the default or first chain.
 	autoFallback?: true
 	fallback?: Fallback
+	// Idle compaction of the main session: the fill in percent above which it compacts, false for off, unset for the configured default.
+	idleCompact?: number | false
 }
 
 /** Why a provider refused: used up quota, a rejected token, or an outage. */
@@ -68,7 +70,7 @@ export const STRATEGY = "crew"
 export const PLAYBOOK = "crew-"
 
 export const AWAY_NOTE =
-	"The user is away and has authorized you to keep working without them: do not stop to ask or wait for confirmation, and never end a turn on a question. Make reasonable assumptions, state them in your report, and continue. Permission prompts are approved automatically; commands the configuration denies stay blocked, so take another way when one is refused."
+	"The user is away and has authorized you to keep working without them: do not stop to ask or wait for confirmation, and never end a turn on a question. Make reasonable assumptions, state them in your report, and continue. A message without a tool call ends your turn and the work stops until the user is back, so do not end a turn with a summary that announces the next step, an offer to continue, decisions that block nothing, or a milestone report; put status notes in the same message as your next tool call. End a turn only when the task is done, nothing can move without the user, or you are waiting for work you started. Permission prompts are approved automatically; commands the configuration denies stay blocked, so take another way when one is refused."
 
 export const AWAY_ANSWER =
 	"The user is away and cannot answer. Make a reasonable assumption, state it in your report, and continue."
@@ -114,7 +116,21 @@ export function readCrew(value: unknown): Crew {
 	else if (value.autoFallback === true) crew.autoFallback = true
 	const fallback = readFallback(value.fallback)
 	if (fallback && crew.preset) crew.fallback = fallback
+	if (value.idleCompact === false || isPercent(value.idleCompact)) crew.idleCompact = value.idleCompact
 	return crew
+}
+
+/** Fill thresholds offered in /crew, in percent. */
+export const IDLE_LEVELS: readonly number[] = [30, 45, 60, 80]
+
+export function isPercent(value: unknown): value is number {
+	return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 99
+}
+
+/** The session's idle compaction threshold in percent, or undefined when it is off. */
+export function idleThreshold(crew: Crew, configured?: number) {
+	const value = crew.idleCompact ?? configured
+	return isPercent(value) ? value : undefined
 }
 
 const REASONS: readonly Reason[] = ["quota", "auth", "network"]
@@ -258,7 +274,8 @@ export function toolDescription(description: string, agents: readonly AgentInfo[
 		const tag = model === undefined ? "" : ` [${model}${origin}]`
 		return `- ${agent.id}${tag}: ${agent.description ?? UNDESCRIBED}`
 	})
-	return [base, "", HEADER, ...lines].join("\n")
+	const own = inherited === undefined ? [] : ["", `You run on ${inherited}.`]
+	return [base, "", HEADER, ...lines, ...own].join("\n")
 }
 
 export function note(configured: readonly AgentInfo[], effective: readonly AgentInfo[]) {

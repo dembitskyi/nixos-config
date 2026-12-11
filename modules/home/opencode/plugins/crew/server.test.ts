@@ -96,7 +96,7 @@ describe("context", () => {
 		const event = request("root", "dev", { subagent: { description: builtIn } })
 		await hooks.context?.(event)
 		expect(event.tools.subagent?.description).toBe(
-			"Launch a subagent.\n\nAvailable subagents:\n- explore [github-copilot/opus#medium, inherited]: Searches code.\n- general [a/b#max, set by the user]: Research.",
+			"Launch a subagent.\n\nAvailable subagents:\n- explore [github-copilot/opus#medium, inherited]: Searches code.\n- general [a/b#max, set by the user]: Research.\n\nYou run on github-copilot/opus#medium.",
 		)
 		expect(event.system).toEqual([])
 	})

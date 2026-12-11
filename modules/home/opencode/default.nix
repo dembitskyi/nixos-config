@@ -14,9 +14,6 @@ let
   # Backs the `websearch` tool through the host plugin.
   ai-search = pkgs.callPackage ./ai-search.nix { };
 
-  # Community plugins, pinned so OpenCode never updates them on its own.
-  memoryPlugin = "opencode-mem@2.43.0";
-
   # Local plugins must be directories: OpenCode loads `index.ts` (or
   # `server.ts`) on the server and `tui.ts` in the terminal client.
   hostPlugin = ./plugins/host;
@@ -33,9 +30,14 @@ let
     homeCheckMinutes = cfg.crewHomeCheckMinutes;
     networkFailures = cfg.crewFallbackNetworkFailures;
     forbidden = cfg.crewFallbackForbiddenAs;
+    scopeWatch = cfg.crewScopeCheck;
+    idleCompactMinutes = cfg.crewIdleCompactionMinutes;
   }
   // lib.optionalAttrs (cfg.crewFallbackDefault != null) {
     fallbackDefault = cfg.crewFallbackDefault;
+  }
+  // lib.optionalAttrs (cfg.crewIdleCompaction != null) {
+    idleCompact = cfg.crewIdleCompaction;
   };
   crewPlugin = ./plugins/crew;
 
@@ -130,13 +132,15 @@ let
 
   opusModel = "github-copilot/claude-opus-5.5";
   sonnetModel = "github-copilot/claude-sonnet-5.5";
-  splitModel = model: lib.splitString "/" model;
 
   # The AI sandbox only provides the browser-use MCP server when it is enabled there.
   browserUse = cfg.mcpServers ? mcp_browseruse;
 
-  # Subagents doing dev's work get its tools, minus questions.
-  subagentTools = lib.subtractLists [ "question" ] cfg.agents.dev.tools;
+  # Subagents doing dev's work get its tools, minus questions and the scope.
+  subagentTools = lib.subtractLists [
+    "question"
+    "scope_set"
+  ] cfg.agents.dev.tools;
 
   devWorker = description: model: {
     inherit description;
@@ -261,11 +265,34 @@ in
       default = "perplexity";
       description = "ai-search backend used by the websearch tool.";
     };
-    memoryModel = lib.mkOption {
-      type = lib.types.str;
-      default = cfg.defaultModel;
-      defaultText = lib.literalExpression "config.mine.home.opencode.defaultModel";
-      description = "Model (`provider/model`) opencode-mem uses to auto-capture memories.";
+    crewScopeCheck = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Whether a main session that stops with an agreed scope is checked by
+        the `reviewer` member's model and told to continue when work within
+        the scope remains (at most three times until the user speaks again).
+      '';
+    };
+    crewIdleCompaction = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 1 99);
+      default = null;
+      example = 45;
+      description = ''
+        Context fill, in percent, above which an idle main session is
+        compacted after `crewIdleCompactionMinutes`, while its prompt cache is
+        still warm. Null leaves it off until chosen in `/crew`, where each
+        session can also change or turn it off.
+      '';
+    };
+    crewIdleCompactionMinutes = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 4;
+      description = ''
+        Idle minutes before idle compaction. Keep it below the prompt cache
+        lifetime (five minutes unless the model sets `cache.ttl`), or below the
+        `warming` duration when cache warming is on.
+      '';
     };
     crewPresets = lib.mkOption {
       type = lib.types.attrsOf (lib.types.attrsOf lib.types.str);
@@ -453,6 +480,7 @@ in
             [
               "question"
               "skill"
+              "scope_set"
             ]
           ];
           subagents = [
@@ -492,7 +520,7 @@ in
             ];
         };
 
-        dev-junior = devWorker "Implements small, well-specified code changes: fixes, tests, and mechanical edits." "${sonnetModel}#medium";
+        dev-junior = devWorker "Implements repetitive, mechanical, or well-specified code changes whose design is decided: batches of edits, tests, renames, and known fixes." "${sonnetModel}#medium";
         dev-senior = devWorker "Implements complex code changes that need design judgment, deep debugging, or cross-cutting refactors." "${opusModel}#medium";
         dev-master = lib.mkMerge [
           (devWorker "Solves very tough problems that resisted other attempts: elusive or intermittent bugs, concurrency, performance, and deep design. Slow and expensive." "${opusModel}#max")
@@ -597,12 +625,8 @@ in
             disabled = true;
           };
         };
-        # One-shot automation sessions need no memory capture or subagent
-        # controls.
-        plugins = [
-          "-opencode-mem"
-          "-crew"
-        ];
+        # One-shot automation sessions need no subagent controls.
+        plugins = [ "-crew" ];
       };
     };
 
@@ -640,14 +664,6 @@ in
           ++ cfg.tuiPlugins;
         };
       };
-      "opencode/opencode-mem.jsonc" = {
-        force = true;
-        source = jsonFormat.generate "opencode-mem.jsonc" {
-          autoUpdate = false;
-          opencodeProvider = builtins.head (splitModel cfg.memoryModel);
-          opencodeModel = lib.concatStringsSep "/" (lib.drop 1 (splitModel cfg.memoryModel));
-        };
-      };
     };
 
     programs.opencode = {
@@ -683,7 +699,6 @@ in
             package = "${crewPlugin}";
             options = crewOptions;
           }
-          memoryPlugin
         ]
         ++ cfg.plugins;
       }

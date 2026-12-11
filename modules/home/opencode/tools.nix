@@ -15,11 +15,8 @@
     "shell"
   ];
 
-  # Web search (ai-search provider) and the opencode-mem memory tool.
-  research = [
-    "websearch"
-    "memory"
-  ];
+  # Web search (ai-search provider).
+  research = [ "websearch" ];
 
   # Code Mode session utilities (rename/move sessions, list models, MCP resources).
   opencode = [ "opencode_*" ];

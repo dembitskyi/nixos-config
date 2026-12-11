@@ -190,13 +190,13 @@ describe("toolDescription", () => {
 	test("replaces the built-in list with the session's subagents and their models", () => {
 		const builtIn = "Launch a subagent.\n\nAvailable subagents:\n- explore: Searches code.\n- pr: Pull requests."
 		expect(toolDescription(builtIn, available(agents, dev), crew, "x/y")).toBe(
-			"Launch a subagent.\n\nAvailable subagents:\n- explore [a/b, set by the user]: Searches code.\n- general [acme/gpt]: Research.",
+			"Launch a subagent.\n\nAvailable subagents:\n- explore [a/b, set by the user]: Searches code.\n- general [acme/gpt]: Research.\n\nYou run on x/y.",
 		)
 	})
 
 	test("appends a list when there is none and marks inherited models", () => {
 		expect(toolDescription("Launch a subagent.", [byID("explore")], emptyCrew(), "x/y")).toBe(
-			"Launch a subagent.\n\nAvailable subagents:\n- explore [x/y, inherited]: Searches code.",
+			"Launch a subagent.\n\nAvailable subagents:\n- explore [x/y, inherited]: Searches code.\n\nYou run on x/y.",
 		)
 	})
 })
