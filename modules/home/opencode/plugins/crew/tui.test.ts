@@ -594,11 +594,12 @@ describe("/scope", () => {
 
 	test("lists the scope under its sections", async () => {
 		const { context, seen, commands } = view(entry, [undefined])
-		await openScope(context)
+		await openScope(context, async () => {})
 		expect(seen[0]?.rows).toEqual([
 			{ title: "Goal: Build it", category: "Scope" },
 			{ title: "- Never commit", category: "Rules" },
 			{ title: "- tests pass", category: "Done when" },
+			{ title: "Copy scope", category: "Actions" },
 			{ title: "Forget this scope", category: "Actions" },
 		])
 		expect(commands).toEqual([])
@@ -619,6 +620,21 @@ describe("/scope", () => {
 		await openScope(context)
 		expect(seen).toEqual([])
 		expect(run.toasts).toEqual([{ message: "No scope is set for this session.", variant: "info" }])
+	})
+
+	test("copies the whole scope as text", async () => {
+		const { run, context, commands } = view(entry, ["copy"])
+		const copied: string[] = []
+		await openScope(context, async (text) => void copied.push(text))
+		expect(copied).toEqual(["Goal: Build it\nRules:\n- Never commit\nDone when:\n- tests pass"])
+		expect(run.toasts.at(-1)?.message).toBe("Scope copied.")
+		expect(commands).toEqual([])
+	})
+
+	test("offers no copy without a clipboard", async () => {
+		const { context, seen } = view(entry, [undefined])
+		await openScope(context)
+		expect(seen[0]?.rows.map((row) => row.title)).not.toContain("Copy scope")
 	})
 
 	test("forgets the scope only after confirming", async () => {

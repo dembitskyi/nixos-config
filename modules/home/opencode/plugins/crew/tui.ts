@@ -597,8 +597,39 @@ export function wrap(line: string) {
 	return [...rows, row]
 }
 
-/** `/scope`: shows the agreed scope in a list that scrolls, with the way to forget it. */
-export async function openScope(context: TuiContext) {
+type Copy = (text: string) => Promise<void>
+
+/**
+ * The clipboard the app itself copies a selection with: the desktop's and the terminal's.
+ * `attach` runs inside a render, where the renderer is in reach.
+ */
+export async function appClipboard() {
+	const core = await import("@opentui/core")
+	const { useRenderer } = await import("@opentui/solid")
+	let clipboard: ReturnType<typeof core.createClipboard> | undefined
+	return {
+		attach() {
+			clipboard ??= core.createClipboard({
+				host: core.createHostClipboard(),
+				terminal: core.createRendererClipboardAdapter(useRenderer()),
+			})
+		},
+		async write(text: string) {
+			if (!clipboard) throw new Error("the clipboard is not ready")
+			const result = await clipboard.writeText(text.replaceAll("\0", ""), {
+				destination: "all-available",
+				selection: "clipboard",
+			})
+			if (result.host.status === "written" || result.terminal.status === "attempted") return
+			if (result.host.status === "failed") throw result.host.error
+			throw new Error(`host: ${result.host.status}, terminal: ${result.terminal.status}`)
+		},
+		dispose: () => clipboard?.dispose(),
+	}
+}
+
+/** `/scope`: shows the agreed scope in a list that scrolls, with the ways to copy and forget it. */
+export async function openScope(context: TuiContext, copy?: Copy) {
 	const route = context.ui.router.current()
 	if (route.type !== "session" || !route.sessionID) {
 		context.ui.toast.show({ message: "Open a session first.", variant: "warning" })
@@ -624,9 +655,17 @@ export async function openScope(context: TuiContext) {
 			title: "Scope",
 			options: [
 				...options,
+				...(copy
+					? [{ title: "Copy scope", value: "copy", description: "To paste and edit in your next message", category: "Actions" }]
+					: []),
 				{ title: "Forget this scope", value: "clear", description: "The agent works without one until a new scope is accepted", category: "Actions" },
 			],
 		})
+		if (picked === "copy" && copy) {
+			await copy(lines.join("\n"))
+			context.ui.toast.show({ message: "Scope copied.", variant: "success" })
+			return
+		}
 		if (picked !== "clear") return
 		const sure = await context.ui.dialog.select<boolean>({
 			title: "Forget this scope?",
@@ -646,7 +685,8 @@ export async function openScope(context: TuiContext) {
 
 export default {
 	id: "crew",
-	setup(context: TuiContext) {
+	async setup(context: TuiContext) {
+		const clipboard = await appClipboard().catch(() => undefined)
 		const presets = readPresets(context.options.presets)
 		const fallback = readFallbackOptions(context.options)
 		const idle = readIdleOptions(context.options)
@@ -655,6 +695,7 @@ export default {
 		context.ui.slot({
 			append: "app",
 			render: () => {
+				clipboard?.attach()
 				context.keymap.layer(() => ({
 					mode: "global",
 					commands: [
@@ -674,13 +715,16 @@ export default {
 							group: "Session",
 							palette: true,
 							slash: { name: "scope" },
-							run: () => void openScope(context),
+							run: () => void openScope(context, clipboard?.write),
 						},
 					],
 				}))
 				return null
 			},
 		})
-		return stop
+		return async () => {
+			stop?.()
+			await clipboard?.dispose()
+		}
 	},
 }
