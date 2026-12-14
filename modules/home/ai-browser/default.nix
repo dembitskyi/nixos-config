@@ -17,6 +17,27 @@ let
   # DNS-rebinding protection, so gate it on remote.enable.
   cdpFlags =
     "--remote-debugging-port=9222" + lib.optionalString cfg.remote.enable " --remote-allow-origins=*";
+
+  pac = pkgs.writeText "ai-browser.pac" ''
+    function FindProxyForURL(url, host) {
+      return ${builtins.toJSON cfg.proxy.hosts}.indexOf(host) >= 0 ? "PROXY ${cfg.proxy.server}" : "DIRECT";
+    }
+  '';
+
+  launch = pkgs.writeShellScript "ai-browser" ''
+    flags=()
+    ${lib.optionalString (cfg.proxy.hosts != [ ]) ''
+      # Chromium ignores file: PAC URLs.
+      flags+=(--proxy-pac-url="data:application/x-ns-proxy-autoconfig;base64,$(${pkgs.coreutils}/bin/base64 -w0 ${pac})")
+    ''}
+    ${lib.optionalString (cfg.proxy.caCertFile != null) ''
+      spki=$(${lib.getExe pkgs.openssl} x509 -in ${lib.escapeShellArg cfg.proxy.caCertFile} -pubkey -noout |
+        ${lib.getExe pkgs.openssl} pkey -pubin -outform der |
+        ${lib.getExe pkgs.openssl} dgst -sha256 -binary | ${pkgs.coreutils}/bin/base64)
+      flags+=(--ignore-certificate-errors-spki-list="$spki")
+    ''}
+    exec ${chromiumBin} --class=ai-browser ${cdpFlags} --user-data-dir=${aiDataDir} "''${flags[@]}" "$@"
+  '';
 in
 {
 
@@ -44,6 +65,28 @@ in
         description = "Port the socat CDP proxy listens on; forwards to the local CDP port 9222.";
       };
     };
+
+    mine.home.ai-browser.proxy = {
+      hosts = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "internal.example.com" ];
+        description = "Hosts reached through `server`; others go direct.";
+      };
+
+      server = lib.mkOption {
+        type = lib.types.str;
+        default = "127.0.0.1:8888";
+        description = "Proxy (`host:port`) for `hosts`.";
+      };
+
+      caCertFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/run/secrets/proxy-ca.pem";
+        description = "CA certificate of `server`, trusted by this browser only.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -52,7 +95,7 @@ in
       Version=1.0
       Name=AIBrowser
       Comment=Chromium with --remote-debugging-port=9222 for Playwright CDP
-      Exec=env PULSE_SINK=ai-chromium-sink chromium --class=ai-browser ${cdpFlags} --user-data-dir=${aiDataDir} %U
+      Exec=env PULSE_SINK=ai-chromium-sink ${launch} %U
       Terminal=false
       Type=Application
       Icon=chromium
@@ -74,7 +117,7 @@ in
 
       Service = {
         Environment = [ "PULSE_SINK=ai-chromium-sink" ];
-        ExecStart = "${chromiumBin} --class=ai-browser ${cdpFlags} --user-data-dir=${aiDataDir}";
+        ExecStart = "${launch}";
         Restart = "on-failure";
         RestartSec = 3;
       };
