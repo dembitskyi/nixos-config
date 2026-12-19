@@ -194,6 +194,8 @@ in
 
     systemd.services.ai-sandbox-proxy = {
       description = "AI Sandbox LLM traffic proxy (mitmweb)";
+      # Tunnel users outside the sandbox need it before any sandbox unit starts it.
+      wantedBy = lib.optional tunnel.enable "multi-user.target";
       serviceConfig = {
         User = config.variables.username;
         Group = config.users.users.${config.variables.username}.group;
