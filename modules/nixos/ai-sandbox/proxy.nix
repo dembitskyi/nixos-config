@@ -2,7 +2,6 @@
   lib,
   config,
   pkgs,
-  utils,
   ...
 }:
 let
@@ -21,6 +20,57 @@ let
   }) tunnel.hosts;
   tunnelKnownHosts = pkgs.writeText "ai-sandbox-proxy-tunnel-known_hosts" ''
     ai-sandbox-proxy-tunnel ${tunnel.hostKey}
+  '';
+  tunnelArgs = [
+    (lib.getExe' pkgs.openssh "ssh")
+    "-N"
+    "-F"
+    "none"
+    "-i"
+    tunnel.identityFile
+    "-p"
+    (toString tunnel.port)
+    "-o"
+    "IdentitiesOnly=yes"
+    "-o"
+    "BatchMode=yes"
+    "-o"
+    "HostKeyAlias=ai-sandbox-proxy-tunnel"
+    "-o"
+    "UserKnownHostsFile=${tunnelKnownHosts}"
+    "-o"
+    "GlobalKnownHostsFile=/dev/null"
+    "-o"
+    "StrictHostKeyChecking=yes"
+    "-o"
+    "UpdateHostKeys=no"
+    "-o"
+    "ExitOnForwardFailure=yes"
+    "-o"
+    "ConnectTimeout=10"
+    "-o"
+    "ServerAliveInterval=15"
+    "-o"
+    "ServerAliveCountMax=3"
+  ]
+  ++ lib.concatMap (route: [
+    "-L"
+    "127.0.0.1:${toString route.local}:${route.upstream}"
+  ]) tunnelRoutes;
+  tunnelStart = pkgs.writeShellScript "ai-sandbox-proxy-tunnel" ''
+    dest=${lib.escapeShellArg tunnel.destination}
+    ${lib.optionalString (tunnel.addressCommand != null) ''
+      case $dest in *@*) user=''${dest%@*}@ ;; *) user= ;; esac
+      while read -r host; do
+        # The command's output is not trusted: plain hosts only.
+        case $host in "" | -* | *[!A-Za-z0-9.:-]*) continue ;; esac
+        if ${lib.getExe' pkgs.coreutils "timeout"} 3 ${pkgs.runtimeShell} -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$host" ${toString tunnel.port} 2>/dev/null; then
+          dest=$user$host
+          break
+        fi
+      done < <(${pkgs.runtimeShell} -c ${lib.escapeShellArg tunnel.addressCommand})
+    ''}
+    exec ${lib.escapeShellArgs tunnelArgs} "$dest"
   '';
 
   setupProxy = pkgs.writeShellScript "ai-sandbox-proxy-setup" ''
@@ -95,6 +145,13 @@ in
         type = lib.types.str;
         example = "/home/me/.ssh/tunnel";
         description = "Private key path, outside the store.";
+      };
+
+      addressCommand = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "cat /run/tunnel-hosts";
+        description = "Shell command printing candidate hosts; the first answering on `port` replaces `destination`'s host.";
       };
 
       hostKey = lib.mkOption {
@@ -188,45 +245,7 @@ in
       serviceConfig = {
         User = config.variables.username;
         Group = config.users.users.${config.variables.username}.group;
-        ExecStart = utils.escapeSystemdExecArgs (
-          [
-            (lib.getExe' pkgs.openssh "ssh")
-            "-N"
-            "-F"
-            "none"
-            "-i"
-            tunnel.identityFile
-            "-p"
-            (toString tunnel.port)
-            "-o"
-            "IdentitiesOnly=yes"
-            "-o"
-            "BatchMode=yes"
-            "-o"
-            "HostKeyAlias=ai-sandbox-proxy-tunnel"
-            "-o"
-            "UserKnownHostsFile=${tunnelKnownHosts}"
-            "-o"
-            "GlobalKnownHostsFile=/dev/null"
-            "-o"
-            "StrictHostKeyChecking=yes"
-            "-o"
-            "UpdateHostKeys=no"
-            "-o"
-            "ExitOnForwardFailure=yes"
-            "-o"
-            "ConnectTimeout=10"
-            "-o"
-            "ServerAliveInterval=15"
-            "-o"
-            "ServerAliveCountMax=3"
-          ]
-          ++ lib.concatMap (route: [
-            "-L"
-            "127.0.0.1:${toString route.local}:${route.upstream}"
-          ]) tunnelRoutes
-          ++ [ tunnel.destination ]
-        );
+        ExecStart = "${tunnelStart}";
         Restart = "always";
         RestartSec = 30;
       };
