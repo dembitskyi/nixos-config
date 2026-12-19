@@ -5,7 +5,9 @@ import socket
 
 from mitmproxy import ctx
 from mitmproxy.addonmanager import Loader
+from mitmproxy.connection import Server
 from mitmproxy.proxy import server_hooks
+from mitmproxy.proxy.layers import tls
 
 # 127.0.0.1 and LISTEN in /proc/net/tcp.
 LOOPBACK = "0100007F"
@@ -64,6 +66,9 @@ class LocalGuard:
         if forward is not None and _listening(forward):
             data.server.address = ("127.0.0.1", forward)
             return
+        # A reconnect on a tunneled client connection keeps the forward's address.
+        if self._forward(data.server):
+            return
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError as e:
@@ -78,6 +83,23 @@ class LocalGuard:
             )
             return
         data.server.address = (ips[0], port)
+
+    # mitmproxy keeps a failed upstream in the client connection's pool and fails every later
+    # request to it at once; for a forward, let the next request connect again.
+    def server_connect_error(self, data: server_hooks.ServerConnectionHookData) -> None:
+        if self._forward(data.server):
+            data.server.error = None
+
+    def tls_failed_server(self, data: tls.TlsData) -> None:
+        if isinstance(data.conn, Server) and self._forward(data.conn):
+            data.conn.error = None
+
+    def _forward(self, server: Server) -> bool:
+        return (
+            server.address is not None
+            and server.address[0] == "127.0.0.1"
+            and server.address[1] in self.tunnels.values()
+        )
 
 
 addons = [LocalGuard()]
