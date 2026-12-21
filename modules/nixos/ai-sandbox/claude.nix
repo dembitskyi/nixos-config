@@ -85,7 +85,7 @@ in
 
     model = lib.mkOption {
       type = lib.types.str;
-      default = "claude-opus-5-5";
+      default = "claude-opus-5-6";
       description = "Model of the Anthropic API sessions (log in once with /login).";
     };
 
