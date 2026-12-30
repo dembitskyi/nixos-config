@@ -1,7 +1,6 @@
 {
   lib,
   config,
-  variables,
   ...
 }:
 {
@@ -12,10 +11,9 @@
 
   config = lib.mkIf config.mine.home.home-manager.enable {
     home = {
-      inherit (variables) username;
-      homeDirectory = "/${variables.homePrefix}/${variables.username}";
+      inherit (config.variables) username homeDirectory;
       sessionVariables = {
-        EDITOR = variables.editor;
+        EDITOR = config.variables.editor;
       };
 
       stateVersion = "25.05";

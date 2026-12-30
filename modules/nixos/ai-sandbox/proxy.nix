@@ -7,7 +7,7 @@
 let
   cfg = config.mine.ai-sandbox.proxy;
   tunnel = cfg.sshTunnel;
-  userHome = "/${config.variables.homePrefix}/${config.variables.username}";
+  userHome = config.variables.homeDirectory;
   proxyPort = toString cfg.port;
   proxyWebPort = toString cfg.webPort;
   mitmweb = lib.getExe' pkgs.mitmproxy "mitmweb";
@@ -57,20 +57,64 @@ let
     "-L"
     "127.0.0.1:${toString route.local}:${route.upstream}"
   ]) tunnelRoutes;
-  tunnelStart = pkgs.writeShellScript "ai-sandbox-proxy-tunnel" ''
+  tunnelHosts = lib.concatStringsSep ", " tunnel.hosts;
+  # The first forward, listening on 127.0.0.1, as /proc/net/tcp shows it.
+  listening = " 0100007F:${
+     lib.fixedWidthString 4 "0" (lib.toHexString tunnel.basePort)
+   } 00000000:0000 0A ";
+  tunnelKeeper = ''
     dest=${lib.escapeShellArg tunnel.destination}
-    ${lib.optionalString (tunnel.addressCommand != null) ''
-      case $dest in *@*) user=''${dest%@*}@ ;; *) user= ;; esac
+    case $dest in *@*) user=''${dest%@*}@ ;; *) user= ;; esac
+    hosts=${lib.escapeShellArg tunnelHosts}
+    candidates() {
+      ${lib.optionalString (tunnel.addressCommand != null) ''
+        timeout 5 ${pkgs.runtimeShell} -c ${lib.escapeShellArg tunnel.addressCommand} 2>/dev/null || true
+      ''}
+      echo "''${dest#*@}"
+    }
+    answers() {
+      timeout 3 ${pkgs.runtimeShell} -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" ${toString tunnel.port} 2>/dev/null
+    }
+    note ${lib.escapeShellArg "Forwards: ${lib.concatMapStringsSep ", " (route: "${route.upstream} at 127.0.0.1:${toString route.local}") tunnelRoutes}"}
+    while :; do
+      found=
+      tried=
       while read -r host; do
         # The command's output is not trusted: plain hosts only.
         case $host in "" | -* | *[!A-Za-z0-9.:-]*) continue ;; esac
-        if ${lib.getExe' pkgs.coreutils "timeout"} 3 ${pkgs.runtimeShell} -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$host" ${toString tunnel.port} 2>/dev/null; then
-          dest=$user$host
+        tried="$tried $host"
+        if answers "$host"; then
+          found=$host
           break
         fi
-      done < <(${pkgs.runtimeShell} -c ${lib.escapeShellArg tunnel.addressCommand})
-    ''}
-    exec ${lib.escapeShellArgs tunnelArgs} "$dest"
+      done < <(candidates)
+      if [ -z "$found" ]; then
+        say waiting "no tunnel, $hosts reached directly (no answer on port ${toString tunnel.port} from:$tried)"
+        pause ${toString tunnel.retrySeconds}
+        continue
+      fi
+      started=$SECONDS
+      ${lib.escapeShellArgs tunnelArgs} "$user$found" 2>"$RUNTIME_DIRECTORY/error" &
+      child=$!
+      up=
+      while kill -0 "$child" 2>/dev/null; do
+        if [ -n "$up" ]; then
+          wait "$child" || true
+        elif grep -q ${lib.escapeShellArg listening} /proc/net/tcp; then
+          up=1
+          say "up $found" "tunnel through $found carries $hosts"
+        else
+          sleep 1
+        fi
+      done
+      error=$(tr '\n' ' ' <"$RUNTIME_DIRECTORY/error")
+      if [ -n "$up" ]; then
+        say "closed $found" "tunnel through $found closed after $((SECONDS - started))s: ''${error:-no message from ssh}"
+      else
+        say "failed $found $error" "tunnel through $found failed: ''${error:-no message from ssh}"
+      fi
+      pause ${toString tunnel.retrySeconds}
+    done
   '';
 
   setupProxy = pkgs.writeShellScript "ai-sandbox-proxy-setup" ''
@@ -127,7 +171,7 @@ in
     };
 
     sshTunnel = {
-      enable = lib.mkEnableOption "an SSH tunnel for `hosts`, used while it is up";
+      enable = lib.mkEnableOption "an SSH tunnel for `hosts`: opened whenever its far end answers, and used while it is up";
 
       destination = lib.mkOption {
         type = lib.types.str;
@@ -175,6 +219,12 @@ in
         default = 9500;
         description = "Local port of the first forward.";
       };
+
+      retrySeconds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 30;
+        description = "Seconds between looks for the far end while the tunnel is down.";
+      };
     };
   };
 
@@ -201,6 +251,7 @@ in
         Group = config.users.users.${config.variables.username}.group;
         Environment = [
           "HOME=${userHome}"
+          "PYTHONUNBUFFERED=1"
           "MALLOC_ARENA_MAX=2"
           "MALLOC_MMAP_THRESHOLD_=1048576"
         ];
@@ -224,7 +275,7 @@ in
             "--no-web-open-browser"
             "-s ${./flow-limit.py}"
             "-s ${./local-guard.py}"
-            "--quiet"
+            "--set termlog_verbosity=warn"
           ]
           ++ lib.optional (cfg.upstreamCaFiles != [ ]) "--set ssl_verify_upstream_trusted_ca=${upstreamCa}"
           ++ lib.optional tunnel.enable "--set tunnels=${
@@ -233,24 +284,17 @@ in
         );
         Restart = "on-failure";
         RestartSec = 3;
+        RestartSteps = 6;
+        RestartMaxDelaySec = "2min";
         MemoryMax = "8G";
         MemorySwapMax = "0";
       };
     };
 
-    systemd.services.ai-sandbox-proxy-tunnel = lib.mkIf tunnel.enable {
-      description = "AI sandbox proxy SSH tunnel";
-      wantedBy = [ "multi-user.target" ];
-      wants = [ "network-online.target" ];
-      after = [ "network-online.target" ];
-      unitConfig.StartLimitIntervalSec = 0;
-      serviceConfig = {
-        User = config.variables.username;
-        Group = config.users.users.${config.variables.username}.group;
-        ExecStart = "${tunnelStart}";
-        Restart = "always";
-        RestartSec = 30;
-      };
+    mine.osctrl.links.proxy-tunnel = lib.mkIf tunnel.enable {
+      description = "SSH tunnel of the AI sandbox's proxy, for ${tunnelHosts}";
+      user = config.variables.username;
+      script = tunnelKeeper;
     };
   };
 }

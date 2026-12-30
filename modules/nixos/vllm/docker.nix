@@ -1,6 +1,4 @@
-# Docker backend for the unified vLLM module.
-# Runs the official vLLM image under the service user's UID/GID so cache
-# files are not root-owned. Emits one ExecStart per active model.
+# Docker backend: the vLLM image run as the service user.
 {
   lib,
   config,
@@ -34,14 +32,9 @@ let
       );
       # Raw -v specs from extraMounts (bind-mounted patch files, ...).
       mountArgs = lib.concatStringsSep " " (map (s: "-v ${s}") m.extraMounts);
-      # Tricky per-model docker flags (caps, seccomp, ...). Empty for all
-      # models except the ones that opt in via extraDockerArgs.
       extraDockerArgs = lib.concatStringsSep " " m.extraDockerArgs;
-      # imagePatches: extract each target from the pinned image, apply its diff,
-      # bind-mount it back. Digest pin keeps the context stable; a failed apply
-      # aborts the unit (set -e).
-      # Full-path-derived staging name so two targets that share a basename
-      # (nvidia/qsa.py vs nvidia/ops/qsa.py) don't overwrite each other.
+      # Each target is taken out of the pinned image, patched and mounted back;
+      # staging names come from the full path, as basenames repeat.
       patchBase = p: builtins.replaceStrings [ "/" ] [ "_" ] p.target;
       imagePatchDir = "${cfg._stateDir}/patched/${modelKey}";
       imagePatchScript = lib.optionalString (m.imagePatches != [ ]) ''
@@ -64,6 +57,7 @@ let
     pkgs.writeShellScript "vllm-docker-start-${modelKey}" ''
       set -euo pipefail
       HF_TOKEN=$(< ${config.sops.secrets.huggingface_token.path})
+      export HF_TOKEN
       ${imagePatchScript}${
         lib.optionalString (m.preStart != "") ''
           # Per-model pre-start hook (e.g. prepare bind-mounted files).
@@ -71,11 +65,8 @@ let
         ''
       }
 
-      # Run the container with the service user's UID/GID so files written
-      # to the mounted cache stay owned by vllm, not root. HOME is set to
-      # the same path on both sides so $HOME/.cache/huggingface is shared.
-      # Capability and sandbox relaxations live on the model
-      # (extraDockerArgs), never here — this backend stays unprivileged.
+      # As the service user, so cache files stay its own. Extra capabilities come
+      # only from the model's extraDockerArgs.
       exec docker run --rm \
         --name ${cfg._unitName modelKey} \
         --user "$(id -u):$(id -g)" \
@@ -93,7 +84,7 @@ let
         -e HOME="${cfg._stateDir}" \
         -e VLLM_LOG_STATS_INTERVAL=1 \
         ${extraEnvArgs} \
-        -e HF_TOKEN="$HF_TOKEN" \
+        -e HF_TOKEN \
         ${image} \
         ${args}
     '';
@@ -115,22 +106,14 @@ in
             pkgs.gnupatch
           ];
           serviceConfig = {
-            # Remove any leftover container with this name (e.g. from a
-            # previous unit that was killed before docker --rm could clean
-            # up) so the next start isn't blocked by a name conflict and
-            # doesn't leak VRAM.
+            # A container left by a killed unit would block the name and hold VRAM.
             ExecStartPre = pkgs.writeShellScript "vllm-docker-cleanup-${modelKey}" ''
               ${pkgs.docker}/bin/docker rm -f ${cfg._unitName modelKey} 2>/dev/null || true
             '';
             ExecStart = mkExecStart modelKey;
-            # `docker run` is attached, but the container lives in dockerd's
-            # cgroup — not this unit's. If vLLM wedges (e.g. after an OOM),
-            # systemd only SIGKILLs the client and the container keeps holding
-            # VRAM. Force-remove it on every stop so swaps/TTL/restarts always
-            # reclaim VRAM, not just the next ExecStartPre.
+            # The container lives in dockerd's cgroup, so stopping the unit does not stop it.
             ExecStopPost = "-${pkgs.docker}/bin/docker rm -f ${cfg._unitName modelKey}";
-            # vLLM teardown of large models (NCCL, engine procs) exceeds
-            # 30s; shorter values SIGKILL mid-stop and fail the unit.
+            # Large models take over 30 s to shut down.
             TimeoutStopSec = "180s";
           };
         };

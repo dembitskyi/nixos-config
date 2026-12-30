@@ -4,18 +4,39 @@
   pkgs,
   ...
 }:
+let
+  cfg = config.mine.copilot-api;
+in
 {
 
-  options = {
-    mine.copilot-api.enable = lib.mkEnableOption "enable copilot-api server";
+  options.mine.copilot-api = {
+    enable = lib.mkEnableOption "enable copilot-api server";
+
+    hostName = lib.mkOption {
+      type = lib.types.str;
+      default = "copilot-api.localhost";
+      description = "Name of the nginx virtual host in front of the server.";
+    };
+
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8999;
+      description = "Local port of the server.";
+    };
+
+    version = lib.mkOption {
+      type = lib.types.str;
+      default = "0.7.0";
+      description = "Version of the copilot-api npm package to run.";
+    };
   };
 
-  config = lib.mkIf config.mine.copilot-api.enable {
+  config = lib.mkIf cfg.enable {
     services.nginx = {
       enable = true;
-      virtualHosts."copilot-api.vmserver.vnet" = {
+      virtualHosts.${cfg.hostName} = {
         locations."/" = {
-          proxyPass = "http://127.0.0.1:8999";
+          proxyPass = "http://127.0.0.1:${toString cfg.port}";
           extraConfig = ''
             proxy_http_version 1.1;
             proxy_set_header Upgrade $http_upgrade;
@@ -62,13 +83,7 @@
           "/var/lib/copilot-api/.npm/_npx"
         ];
       };
-      script =
-        [
-          (lib.getExe' pkgs.nodejs "npx")
-          "copilot-api@latest start --port 8999"
-        ]
-        |> builtins.filter (v: v != "")
-        |> lib.concatStringsSep " ";
+      script = "${lib.getExe' pkgs.nodejs "npx"} --yes copilot-api@${cfg.version} start --port ${toString cfg.port}";
     };
   };
 }

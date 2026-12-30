@@ -8,8 +8,7 @@
 let
   scripts = ./scripts;
 
-  # The flake input pins the release; fetching it the way nixpkgs does keeps the
-  # build identical to nixpkgs' (cached) while both name the same version.
+  # The pinned release, fetched the way nixpkgs does, so it comes from the cache.
   hyprlandPackage = pkgs.hyprland.overrideAttrs {
     src = pkgs.fetchFromGitHub {
       owner = "hyprwm";
@@ -19,7 +18,7 @@ let
     };
   };
   hyprlandPortalPackage = pkgs.xdg-desktop-portal-hyprland;
-  userHome = "/${config.variables.homePrefix}/${config.variables.username}";
+  userHome = config.variables.homeDirectory;
 
   tools = pkgs.stdenv.mkDerivation {
     name = "hyprland-tools";
@@ -31,7 +30,28 @@ let
     '';
   };
 
-  commonSettings = import ./settings.nix { inherit lib tools; };
+  cfg = config.mine.hyprland;
+
+  # Sends the selected text to an OpenCode agent and puts the answer on the clipboard.
+  textRefiner =
+    if cfg.textRefiner.enable then
+      pkgs.writeShellScript "clip-text-refiner" ''
+        export OPENCODE_URL=${lib.escapeShellArg cfg.textRefiner.url}
+        export OPENCODE_AGENT=${lib.escapeShellArg cfg.textRefiner.agent}
+        export PASSWORD_FILE=${lib.escapeShellArg cfg.textRefiner.passwordFile}
+        exec ${./scripts/clip-text-refiner}
+      ''
+    else
+      null;
+
+  commonSettings = import ./settings.nix {
+    inherit
+      lib
+      tools
+      cfg
+      textRefiner
+      ;
+  };
 
   lua = lib.generators.toLua { };
   startHook = {
@@ -81,6 +101,62 @@ in
       ];
       description = "Virtual terminals that always run a text login, as a fallback when the graphical session fails; other VTs get none (tty1 is the greeter, the session takes tty2).";
     };
+    mine.hyprland.keyboard = {
+      layout = lib.mkOption {
+        type = lib.types.str;
+        default = "us";
+        example = "us,de";
+        description = "Keyboard layouts, comma separated.";
+      };
+      options = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "grp:alt_shift_toggle";
+        description = "XKB options, comma separated.";
+      };
+    };
+    mine.hyprland.monitors = lib.mkOption {
+      type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
+      default = [ ];
+      example = [
+        {
+          output = "DP-1";
+          mode = "3840x2160@60";
+          position = "0x0";
+          scale = "2";
+        }
+      ];
+      description = "Hyprland monitor rules, added after the rule that takes any monitor at its preferred mode.";
+    };
+    mine.hyprland.workspaceRules = lib.mkOption {
+      type = lib.types.listOf (lib.types.attrsOf lib.types.anything);
+      default = [ ];
+      example = [
+        {
+          workspace = "1";
+          monitor = "DP-1";
+          default = true;
+        }
+      ];
+      description = "Hyprland workspace rules.";
+    };
+    mine.hyprland.textRefiner = {
+      enable = lib.mkEnableOption "Ctrl+Super+C: rewrite the selected text with an OpenCode agent";
+      url = lib.mkOption {
+        type = lib.types.str;
+        default = "http://127.0.0.1:4097";
+        description = "OpenCode server to ask.";
+      };
+      agent = lib.mkOption {
+        type = lib.types.str;
+        default = "refine";
+        description = "OpenCode agent that rewrites the text.";
+      };
+      passwordFile = lib.mkOption {
+        type = lib.types.str;
+        description = "File with the OpenCode server password.";
+      };
+    };
     mine.hyprland.mainOutput = lib.mkOption {
       type = lib.types.nullOr (
         lib.types.submodule {
@@ -105,6 +181,22 @@ in
       );
       default = null;
       description = "The main monitor, matching its Hyprland monitor line: used by the SDDM greeter (Weston) and to lay out the lock screen; null keeps the defaults.";
+    };
+    mine.hyprland.noctalia.avatar = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Picture of the user for the control center and the lock screen.";
+    };
+    mine.hyprland.noctalia.location = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "Lisbon, Portugal";
+      description = "Place the weather is shown for; null turns the weather off.";
+    };
+    mine.hyprland.noctalia.pinnedTrayApps = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Tray items kept on the bar instead of in the drawer.";
     };
     mine.hyprland.noctalia.extraPlugins = lib.mkOption {
       type = lib.types.attrsOf lib.types.path;
@@ -182,7 +274,7 @@ in
       { command = "systemctl --user start hyprpolkitagent"; }
       { command = "${lib.getExe' pkgs.wl-clipboard "wl-paste"} --type text --watch cliphist store"; }
       { command = "${lib.getExe' pkgs.wl-clipboard "wl-paste"} --type image --watch cliphist store"; }
-      { command = "rm '$XDG_CACHE_HOME/cliphist/db'"; }
+      { command = "cliphist wipe"; }
     ];
 
     systemd.targets.getty.wants = map (tty: "getty@${tty}.service") config.mine.hyprland.textConsoles;
@@ -207,20 +299,11 @@ in
       qalculate-gtk
     ];
 
-    # nixpkgs#507419 added security.wrappers.Hyprland with cap_sys_nice+ep so
-    # Hyprland can give itself SCHED_RR. NixOS setcap wrappers raise granted
-    # caps into the *ambient* set, leaking cap_sys_nice to every process in the
-    # session. A non-zero CapEff makes apps look privileged to the same-uid
-    # xdg-desktop-portal, whose ptrace-based /proc/<pid>/root check then fails
-    # with EACCES, breaking all portal file dialogs (e.g. Chromium's "Change
-    # folder"). The flake's bin/Hyprland is also a bash wrapper, which NixOS's
-    # wrapper integrity check rejects. Drop the wrapper; the only cost is no
-    # SCHED_RR for Hyprland.
+    # The setcap wrapper leaks cap_sys_nice to the whole session, which breaks
+    # portal file dialogs. Without it Hyprland only loses SCHED_RR.
     security.wrappers.Hyprland.enable = false;
 
-    # nixpkgs flipped programs.fuse.enable to default false, dropping the SUID
-    # fusermount3 wrapper that xdg-document-portal needs; without it the portal
-    # exits 6/NOTCONFIGURED. xdg.portal doesn't pull fuse in, so enable it here.
+    # xdg-document-portal needs fusermount3.
     programs.fuse.enable = true;
 
     # GLib can't find Alacritty for Terminal=true apps (nvim.desktop) on its own.
@@ -229,9 +312,7 @@ in
       settings.default = [ "Alacritty.desktop" ];
     };
 
-    # udisks2 hardcodes the automount base to /run/media/$USER; it cannot mount
-    # into an arbitrary path. Symlink ~/mnt to that base so removable media
-    # auto-mounted by udiskie shows up under the home directory as ~/mnt/<label>.
+    # Removable media shows up under ~/mnt.
     systemd.tmpfiles.rules = [
       "L+ ${userHome}/mnt - - - - /run/media/${config.variables.username}"
     ];
@@ -251,9 +332,7 @@ in
 
     home-manager.users.${config.variables.username} = {
 
-      # Auto-mount removable media (USB drives) via the udisks2 backend. tray is
-      # "never" to avoid a Requires=tray.target dependency the Noctalia bar does
-      # not provide; notifications still report mount/unmount events.
+      # No tray: the bar provides no tray.target.
       services.udiskie = {
         enable = true;
         automount = true;

@@ -12,20 +12,28 @@ let
   playwright = config.mine.ai-sandbox.mcpServers.playwright;
 
   settingsFile = pkgs.writeText "claude-code-settings.json" (
-    builtins.toJSON {
-      skipDangerousModePermissionPrompt = true;
-      permissions.defaultMode = "bypassPermissions";
-    }
+    builtins.toJSON (
+      lib.recursiveUpdate {
+        skipDangerousModePermissionPrompt = true;
+        permissions.defaultMode = "bypassPermissions";
+      } cfg.settings
+    )
   );
 
   mcpConfigFile = pkgs.writeText "claude-code-mcp.json" (
     builtins.toJSON {
-      mcpServers.playwright = {
-        type = "stdio";
-        command = builtins.head playwright.command;
-        args = builtins.tail playwright.command;
-        env = playwright.environment;
-      };
+      mcpServers = {
+        playwright = {
+          type = "stdio";
+          command = builtins.head playwright.command;
+          args = builtins.tail playwright.command;
+          env = playwright.environment;
+        };
+      }
+      // lib.mapAttrs (_: server: {
+        type = "http";
+        inherit (server) url;
+      }) config.mine.ai-sandbox.remoteServers;
     }
   );
 
@@ -87,6 +95,12 @@ in
       type = lib.types.str;
       default = "claude-opus-5-6";
       description = "Model of the Anthropic API sessions (log in once with /login).";
+    };
+
+    settings = lib.mkOption {
+      type = lib.types.attrsOf lib.types.anything;
+      default = { };
+      description = "Additional Claude Code settings, such as `hooks`.";
     };
 
     vllm = {

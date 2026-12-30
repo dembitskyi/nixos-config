@@ -244,6 +244,29 @@ in
       description = "Additional MCP servers with secrets (`command`, `args`, `env`), run like github and jira, or once for all clients with `shared = true` (stateful servers, bridged to HTTP by fastmcp); hosts add them to opencode (`mcpServers`) themselves.";
     };
 
+    remoteServers = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            url = lib.mkOption {
+              type = lib.types.str;
+              example = "http://192.0.2.1:8000/mcp";
+              description = "Its Streamable HTTP endpoint.";
+            };
+            perSession = lib.mkEnableOption "it in opencode only for sessions that turn it on in `/crew`";
+            description = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+              description = "What `/crew` says about it.";
+            };
+            automation = lib.mkEnableOption "it in opencode's automation sessions";
+          };
+        }
+      );
+      default = { };
+      description = "MCP servers reached over HTTP, given to Claude Code and opencode.";
+    };
+
     browseruse = {
       enable = lib.mkEnableOption "the browser-use MCP server; the Playwright one covers browser automation without it";
       provider = lib.mkOption {
@@ -317,9 +340,24 @@ in
       ) sharedServers;
 
     home-manager.users.${config.variables.username} = {
-      mine.home.opencode.mcpServers = lib.mapAttrs' (
-        name: lib.nameValuePair "mcp_${lib.replaceStrings [ "-" ] [ "_" ] name}"
-      ) (removeAttrs entries (lib.attrNames cfg.extraServers));
+      mine.home.opencode = {
+        mcpServers =
+          lib.mapAttrs' (name: lib.nameValuePair "mcp_${lib.replaceStrings [ "-" ] [ "_" ] name}") (
+            removeAttrs entries (lib.attrNames cfg.extraServers)
+          )
+          // lib.mapAttrs (_: server: {
+            type = "remote";
+            inherit (server) url;
+            oauth = false;
+          }) cfg.remoteServers;
+        crewExtras = lib.mapAttrs (name: server: {
+          tools = [ "${name}_*" ];
+          inherit (server) description;
+        }) (lib.filterAttrs (_: server: server.perSession) cfg.remoteServers);
+        automationDisabled.mcpServers = lib.attrNames (
+          lib.filterAttrs (_: server: !server.automation) cfg.remoteServers
+        );
+      };
     };
   };
 }

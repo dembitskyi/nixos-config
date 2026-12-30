@@ -7,18 +7,13 @@
     # Pins playwright-mcp to 0.0.80.
     nixpkgs-playwright-mcp.url = "github:NixOS/nixpkgs/20b1ddd1aa5ace70c9468305030aa4f9ef79671b";
 
-    # opencode pinned via upstream's flake; bump the tag to update. No nixpkgs
-    # follows: its node_modules FOD needs upstream's own pinned bun.
+    # No nixpkgs follows: its node_modules need upstream's own bun.
     opencode.url = "github:anomalyco/opencode/v2.5.1";
 
     flake-parts.url = "github:hercules-ci/flake-parts";
-    flake-root.url = "github:srid/flake-root";
     nixpkgs-patcher.url = "github:gepbird/nixpkgs-patcher";
-    nix-colors.url = "github:misterio77/nix-colors";
 
-    # Hyprland source, pinned to the version nixos-unstable ships. It is built
-    # with nixpkgs' recipe, so it links the system's glibc and mesa and comes
-    # from cache.nixos.org while both versions agree.
+    # Pinned to the version nixos-unstable ships, so it comes from the cache.
     hyprland = {
       url = "github:hyprwm/Hyprland/v0.56.2";
       flake = false;
@@ -60,7 +55,6 @@
       { ... }:
       {
         imports = [
-          inputs.flake-root.flakeModule
           inputs.treefmt-nix.flakeModule
           ./overlays/flake-module.nix
         ];
@@ -71,8 +65,7 @@
         ];
 
         flake = {
-          # NixOS module set that can be imported wholesale. Injects the public
-          # flake's own inputs as `ncInputs` so consumers don't pass them.
+          # `ncInputs` carries this flake's inputs to its modules.
           nixosModules.default = {
             imports = [
               ./modules/nixos
@@ -80,8 +73,6 @@
             _module.args.ncInputs = inputs;
           };
 
-          # Home-manager module set that can be imported wholesale. Injects the
-          # public flake's own inputs as `ncInputs` so consumers don't pass them.
           homeModules.default = {
             imports = [
               ./modules/home
@@ -111,15 +102,14 @@
             };
 
             treefmt.config = {
-              inherit (config.flake-root) projectRootFile;
+              projectRootFile = "flake.nix";
               package = pkgs.treefmt;
 
               # Patterns are matched against paths relative to the repo root.
               settings.global.excludes = [
                 "*.patch"
                 "*.diff"
-                # Vendored vLLM image overlays are bind-mounted byte-exact over
-                # the digest-pinned container; never reformat them.
+                # Mounted byte-exact over a pinned image.
                 "modules/nixos/vllm/overlays/**"
                 # Package files vendored verbatim from nixpkgs.
                 "overlays/pkgs/codex/**"
@@ -138,15 +128,13 @@
                 yamlfmt.enable = true;
               };
 
-              # Shebang scripts with no extension; list includes merge with each
-              # formatter's defaults rather than replacing them.
+              # Shebang scripts with no extension.
               settings.formatter = {
                 shellcheck.includes = [ "**/clip-text-refiner" ];
                 shfmt.includes = [ "**/clip-text-refiner" ];
                 ruff-check.includes = [ "**/qute-keepassxc" ];
                 ruff-format.includes = [ "**/qute-keepassxc" ];
-                # Prompt and skill files are model inputs; keep them verbatim
-                # (mdformat also turns a skill's YAML front matter into a heading).
+                # Prompt and skill files are model inputs.
                 mdformat.excludes = [
                   "**/prompts/**"
                   "**/skills/**"

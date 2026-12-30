@@ -31,5 +31,6 @@
     ./parallels-guest
     ./jlink
     ./jfrog
+    ./osctrl
   ];
 }

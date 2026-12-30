@@ -1,11 +1,6 @@
-# `vllm-sync` CLI: pre-download model weights into the shared HF cache so
-# llama-swap doesn't have to fetch (and time out) on first request.
-#
-#   vllm-sync <model-key>            # download one model (+ its speculative draft)
-#   vllm-sync all                    # download every activeModels entry
-#   vllm-sync download <hf-repo-id>          # download an arbitrary HF repo not in the config
-#   vllm-sync download <hf-repo-id> <name>   # download into <stateDir>/models/<name> for a localPath model
-#   vllm-sync list                   # show model keys -> HF repo ids
+# `vllm-sync`: downloads model weights ahead of the first request.
+#   vllm-sync <model-key> | all | list
+#   vllm-sync download <hf-repo-id> [<name>]
 {
   lib,
   config,
@@ -101,7 +96,8 @@ let
       exit 0
     fi
 
-    token=$(< ${config.sops.secrets.huggingface_token.path})
+    HF_TOKEN=$(< ${config.sops.secrets.huggingface_token.path})
+    export HF_TOKEN
     hf=${pyEnv}/bin/hf
     [ -x "$hf" ] || hf=${pyEnv}/bin/huggingface-cli
 
@@ -114,7 +110,7 @@ let
       echo ">> $repo"
       ${pkgs.util-linux}/bin/runuser -u vllm -- \
         env HOME=${cfg._stateDir} HF_HOME=${cfg._stateDir}/.cache/huggingface \
-        HF_TOKEN="$token" HF_HUB_ENABLE_HF_TRANSFER=1 HF_HUB_VERBOSITY=info "''${envExtra[@]}" \
+        HF_HUB_ENABLE_HF_TRANSFER=1 HF_HUB_VERBOSITY=info "''${envExtra[@]}" \
         "$hf" download "$repo" --exclude "metal/*" --exclude "original/*"
     }
 
@@ -123,7 +119,7 @@ let
       echo ">> $repo -> $dest"
       ${pkgs.util-linux}/bin/runuser -u vllm -- \
         env HOME=${cfg._stateDir} HF_HOME=${cfg._stateDir}/.cache/huggingface \
-        HF_TOKEN="$token" HF_HUB_ENABLE_HF_TRANSFER=1 HF_HUB_VERBOSITY=info "''${envExtra[@]}" \
+        HF_HUB_ENABLE_HF_TRANSFER=1 HF_HUB_VERBOSITY=info "''${envExtra[@]}" \
         "$hf" download "$repo" --local-dir "$dest" --exclude "metal/*" --exclude "original/*"
     }
 

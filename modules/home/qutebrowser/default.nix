@@ -2,7 +2,6 @@
   lib,
   config,
   pkgs,
-  variables,
   ncInputs,
   ...
 }:
@@ -14,7 +13,7 @@ let
   basePackage =
     (pkgs.qutebrowser.override {
       withPdfReader = true;
-      enableWideVine = variables.qb-enableWideVine;
+      inherit (cfg) enableWideVine;
     }).overrideAttrs
       (old: {
         postInstall =
@@ -46,6 +45,11 @@ in
 
   options = {
     mine.home.qutebrowser.enable = lib.mkEnableOption "enable qutebrowser";
+    mine.home.qutebrowser.enableWideVine = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Build qutebrowser with Widevine, for DRM video.";
+    };
     mine.home.qutebrowser.forceXWayland = lib.mkEnableOption "run qutebrowser under XWayland";
     mine.home.qutebrowser.keepassxcKey = lib.mkOption {
       type = lib.types.nullOr lib.types.str;

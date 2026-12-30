@@ -1,5 +1,6 @@
 """mitmproxy addon: no upstreams on this machine, except `tunnels`."""
 
+import asyncio
 import ipaddress
 import socket
 
@@ -58,7 +59,7 @@ class LocalGuard:
             host, _, port = upstream.rpartition(":")
             self.tunnels[(host.lower(), int(port))] = int(local)
 
-    def server_connect(self, data: server_hooks.ServerConnectionHookData) -> None:
+    async def server_connect(self, data: server_hooks.ServerConnectionHookData) -> None:
         if data.server.address is None:
             return
         host, port = data.server.address
@@ -70,7 +71,10 @@ class LocalGuard:
         if self._forward(data.server):
             return
         try:
-            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            # In a thread: a slow resolver must not hold every other flow.
+            infos = await asyncio.get_running_loop().getaddrinfo(
+                host, port, type=socket.SOCK_STREAM
+            )
         except OSError as e:
             data.server.error = f"cannot resolve {host}: {e}"
             return

@@ -1,7 +1,5 @@
-# llama-swap reverse proxy in front of the per-model vLLM units.
-# Routes by the request's `model` field, starts the corresponding
-# vllm-<key>.service on demand, stops it after `ttlSeconds` of idle time.
-# A polkit rule lets the llama-swap user manage only vllm-*.service units.
+# llama-swap: routes by the request's model, starts its vllm-<key>.service and
+# stops it when idle.
 {
   lib,
   config,
@@ -18,8 +16,7 @@ let
   effectiveExclusiveMembers =
     if scfg.exclusiveMembers != [ ] then scfg.exclusiveMembers else activeModelKeys;
 
-  # Build llama-swap YAML as JSON (YAML is a superset of JSON, llama-swap
-  # parses both — avoids fragile string templating).
+  # JSON is valid YAML.
   swapConfig = {
     healthCheckTimeout = scfg.healthCheckTimeoutSeconds;
 
@@ -137,8 +134,7 @@ in
     };
     users.groups.llama-swap = { };
 
-    # Allow the llama-swap user to start/stop/restart only vllm-*.service
-    # units, with no password and no other systemd management permissions.
+    # llama-swap may manage vllm-*.service and nothing else.
     security.polkit.extraConfig = ''
       polkit.addRule(function(action, subject) {
         if (action.id == "org.freedesktop.systemd1.manage-units" &&

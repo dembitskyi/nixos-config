@@ -1,8 +1,7 @@
 # keep-sorted start skip_lines=1
 (final: prev: {
   browser-use = import ../pkgs/browser-use.nix { pkgs = final; };
-  # Pinned ahead of nixpkgs: Opus 5.6 needs >= 2.1.354. The guard hands back
-  # to nixpkgs once it catches up. Refresh the manifest from
+  # Ahead of nixpkgs until it catches up. Manifest:
   # https://downloads.claude.ai/claude-code-releases/<version>/manifest.zst.json.
   claude-code =
     let
@@ -12,9 +11,7 @@
       prev.claude-code.override { inherit manifest; }
     else
       prev.claude-code;
-  # Pinned ahead of nixpkgs: gpt-6-luna needs >= 0.156.1. ../pkgs/codex holds
-  # nixpkgs' own package files, vendored verbatim from NixOS/nixpkgs@d9cdc029,
-  # and the guard hands back to nixpkgs once it catches up.
+  # Ahead of nixpkgs until it catches up; ../pkgs/codex is nixpkgs' own package.
   codex =
     let
       pinned = final.callPackage ../pkgs/codex/package.nix { };
@@ -41,8 +38,7 @@
 
   pythonPackagesExtensions = (prev.pythonPackagesExtensions or [ ]) ++ [
     (_python-final: python-prev: {
-      # These two plots/nyquist tests are sensitive to matplotlib/numpy
-      # versions and fail on the current nixpkgs; skip just those.
+      # Two plot tests fail on the current matplotlib.
       control = python-prev.control.overridePythonAttrs (old: {
         disabledTests = (old.disabledTests or [ ]) ++ [
           "test_pole_zero_subplots"

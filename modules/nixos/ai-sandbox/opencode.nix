@@ -70,7 +70,10 @@ let
       ready = ''
         case "$(${curl} -s -o /dev/null -w '%{http_code}' --max-time 5 -u "opencode:$(cat ${password} 2>/dev/null)" ${url}/api/info)" in
           200) ;;
-          500) exit 1 ;;
+          500)
+            echo "opencode answers 500 on /api/info: its configuration is refused" >&2
+            exit 1
+            ;;
           *) false ;;
         esac
       '';

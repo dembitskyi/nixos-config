@@ -6,7 +6,7 @@
 }:
 let
   cfg = config.mine.jfrog;
-  userHome = "/${config.variables.homePrefix}/${config.variables.username}";
+  userHome = config.variables.homeDirectory;
   confName = "jfrog-cli-conf";
 in
 {
@@ -79,8 +79,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    # Render the jf v6 config (JSON) with credentials sourced from sops at
-    # runtime, so the token never lands in the Nix store.
+    # Rendered at runtime, so the token stays out of the Nix store.
     sops.templates.${confName} = {
       content = builtins.toJSON {
         version = "6";
@@ -103,8 +102,6 @@ in
     home-manager.users.${config.variables.username} = hmArgs: {
       home.packages = [ cfg.package ];
 
-      # Symlink the rendered config into ~/.jfrog so interactive `jf` is
-      # configured, while jf keeps writing its locks/state into the real dir.
       home.file.".jfrog/jfrog-cli.conf.v6".source =
         hmArgs.config.lib.file.mkOutOfStoreSymlink cfg.confPath;
 

@@ -67,7 +67,6 @@
     let
       cfg = config.nixos-hosts;
 
-      # Helper function to create a NixOS configuration with nixpkgs-patcher
       mkNixosSystem =
         _hostname: hostConfig:
         let
@@ -87,7 +86,6 @@
           nixosArgs = {
             inherit (hostConfig) system;
 
-            # Pass inputs and self via specialArgs (same as easy-hosts did)
             specialArgs = {
               inherit inputs self;
             }
@@ -97,7 +95,6 @@
               cfg.sharedModules
               ++ hostConfig.modules
               ++ [
-                # Module to provide self' and inputs' using withSystem
                 {
                   _module.args = withSystem hostConfig.system (
                     {

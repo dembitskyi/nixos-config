@@ -36,35 +36,28 @@ in
   };
 
   config = lib.mkIf cfg.enable (
-    lib.mkMerge [
-      {
-        # Periodic break notifications via `ianny` are disabled —
-        # eyeblink-monitor handles eye-strain reminders better.
-      }
-
-      (lib.mkIf cfg.hook.enable {
-        systemd.user.services.notification-hook = {
-          Unit = {
-            Description = "Notification hook monitor";
-            After = [ "graphical-session.target" ];
-            PartOf = [ "graphical-session.target" ];
-          };
-
-          Install = {
-            WantedBy = [ "graphical-session.target" ];
-          };
-
-          Service = {
-            ExecStart =
-              if cfg.hook.command != null then
-                "${notificationMonitorPython} ${cfg.hook.command}"
-              else
-                notificationMonitorPython;
-            Restart = "on-failure";
-            RestartSec = 5;
-          };
+    lib.mkIf cfg.hook.enable {
+      systemd.user.services.notification-hook = {
+        Unit = {
+          Description = "Notification hook monitor";
+          After = [ "graphical-session.target" ];
+          PartOf = [ "graphical-session.target" ];
         };
-      })
-    ]
+
+        Install = {
+          WantedBy = [ "graphical-session.target" ];
+        };
+
+        Service = {
+          ExecStart =
+            if cfg.hook.command != null then
+              "${notificationMonitorPython} ${cfg.hook.command}"
+            else
+              notificationMonitorPython;
+          Restart = "on-failure";
+          RestartSec = 5;
+        };
+      };
+    }
   );
 }

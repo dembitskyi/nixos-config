@@ -1,7 +1,4 @@
-# Disk health and temperatures from well-known tools: smartd reports SMART
-# failures and NVMe over-temperature (journal + desktop), and Prometheus (when
-# enabled, e.g. by mine.usage) records temperatures: node_exporter's hwmon
-# collector covers CPU/board/RAM/NVMe, nvidia-gpu-exporter the GPU.
+# smartd warns about disks; Prometheus, when enabled, records temperatures.
 {
   lib,
   config,

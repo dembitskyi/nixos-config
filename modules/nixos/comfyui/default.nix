@@ -6,12 +6,18 @@
 {
   options = {
     mine.comfyui.enable = lib.mkEnableOption "enable comfyui service";
+
+    mine.comfyui.hostName = lib.mkOption {
+      type = lib.types.str;
+      default = "comfyui.localhost";
+      description = "Name of the nginx virtual host in front of ComfyUI.";
+    };
   };
 
   config = lib.mkIf config.mine.comfyui.enable {
     services.nginx = {
       enable = true;
-      virtualHosts."ai.vmserver.vnet" = {
+      virtualHosts.${config.mine.comfyui.hostName} = {
         locations."/" = {
           proxyPass = "http://127.0.0.1:8188";
           extraConfig = ''

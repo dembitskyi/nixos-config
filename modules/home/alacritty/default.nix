@@ -14,7 +14,6 @@
     programs.alacritty = {
       enable = true;
 
-      # custom settings
       settings = {
         env.TERM = "xterm-256color";
         terminal = {
@@ -33,9 +32,7 @@
         font = {
           size = 12;
         };
-        # Alacritty ignores tmux's modifyOtherKeys request and sends
-        # Shift+Enter as a plain Enter. The CSI u form lets tmux pass it on
-        # (as Enter to programs that did not ask for modified keys).
+        # Shift+Enter in the CSI u form, which tmux can pass on.
         keyboard.bindings = [
           {
             key = "Return";

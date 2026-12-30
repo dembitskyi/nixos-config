@@ -1,5 +1,4 @@
-# Native backend for the unified vLLM module.
-# Runs vLLM directly from nixpkgs. Emits one ExecStart per active model.
+# Native backend: vLLM from nixpkgs.
 {
   lib,
   config,

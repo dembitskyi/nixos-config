@@ -14,7 +14,9 @@ import {
 	parseModel,
 	type Rule,
 	readCrew,
+	readExtras,
 	readPresets,
+	toggleExtra,
 	toolDescription,
 	withCrew,
 	withRules,
@@ -225,4 +227,35 @@ test("the away flag is kept, and is enough to store the crew", () => {
 	const crew = { ...emptyCrew(), away: true }
 	expect(withCrew({}, crew)).toEqual({ [KEY]: crew })
 	expect(withCrew({ [KEY]: crew }, emptyCrew())).toEqual({})
+})
+
+describe("extras", () => {
+	const extras = readExtras({ lights: { tools: ["lights_*"], description: "The lamps" }, broken: { tools: [] }, odd: 1 })
+	const keep: Rule = { action: "bash", resource: "*", effect: "ask" }
+	const allow: Rule = { action: "lights_*", resource: "*", effect: "allow" }
+
+	test("malformed ones are dropped", () => {
+		expect(extras).toEqual({ lights: { tools: ["lights_*"], description: "The lamps" } })
+		expect(readCrew({ extras: ["lights", 3, ""] }).extras).toEqual(["lights"])
+		expect(readCrew({ extras: "lights" }).extras).toBeUndefined()
+	})
+
+	test("turning one on allows its tools and is stored; off removes both", () => {
+		const on = toggleExtra(emptyCrew(), "lights")
+		expect(readCrew(withCrew({}, on)[KEY]).extras).toEqual(["lights"])
+		const rules = withRules([keep], on, extras)
+		expect(rules).toEqual([keep, allow])
+		const off = toggleExtra(on, "lights")
+		expect(withCrew({}, off)).toEqual({})
+		expect(withRules(rules, off, extras)).toEqual([keep])
+	})
+
+	test("one that is no longer configured allows nothing", () => {
+		expect(withRules([], toggleExtra(emptyCrew(), "gone"), extras)).toEqual([])
+	})
+})
+
+test("an idle compaction choice alone is stored", () => {
+	expect(withCrew({}, { ...emptyCrew(), idleCompact: 45 })).toEqual({ [KEY]: { ...emptyCrew(), idleCompact: 45 } })
+	expect(withCrew({}, { ...emptyCrew(), idleCompact: false })).toHaveProperty(KEY)
 })

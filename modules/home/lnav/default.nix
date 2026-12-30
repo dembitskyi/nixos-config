@@ -5,9 +5,7 @@
   ...
 }:
 let
-  # Pop the top of the view stack only when more than one view is on it.
-  # This preserves "go back" behavior for help/histogram/SQL views while
-  # preventing accidental exits.  Use :q, :quit, or :q! to exit lnav.
+  # Go back one view, but never quit from the last one.
   popViewNoQuit = ''
     ;DELETE FROM lnav_view_stack WHERE rowid = (SELECT max(rowid) FROM lnav_view_stack) AND (SELECT count(*) FROM lnav_view_stack) > 1
   '';
@@ -155,14 +153,11 @@ in
         # q / Q no longer quit lnav; they only pop temporary views.
         "x71".command = popViewNoQuit;
         "x51".command = popViewNoQuit;
-        # ? opens our custom cheatsheet instead of the built-in help view.
-        # F1 still opens the built-in help (see default keymap).
         "x3f".command = ":open ${cheatsheet}";
       };
     };
 
-    # Custom scripts. lnav discovers them under ~/.config/lnav/formats/*/*.lnav
-    # and they are invoked at the `|` prompt by basename, e.g. `|range 400 1000`.
+    # Scripts, run at the `|` prompt by name.
     xdg.configFile."lnav/formats/mine/range.lnav".text = ''
       # @synopsis: range <start-line> <end-line>
       # @description: Mark log lines in [start, end] and hide everything not marked. Additive — run again to add another range. Use |range-clear to reset.

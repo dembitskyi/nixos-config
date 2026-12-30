@@ -12,7 +12,6 @@
   config = lib.mkIf config.mine.home.starship.enable {
     programs.starship = {
       enable = true;
-      # custom settings
       settings = {
         add_newline = false;
         aws.disabled = true;

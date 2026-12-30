@@ -12,16 +12,13 @@
         inputs.nixpkgs-playwright-mcp.legacyPackages.${prev.stdenv.hostPlatform.system}.playwright-mcp;
     };
 
-    # opencode from the pinned upstream flake (see the `opencode` input), with a
-    # TUI patch that lets plugins select the prompt's model.
+    # opencode from the pinned upstream flake, with plugin patches for the TUI.
     opencode-pin =
       _final: prev:
       let
         system = prev.stdenv.hostPlatform.system;
         upstream = inputs.opencode.packages.${system};
-        # Upstream's nix/hashes.json lags behind bun.lock changes made before
-        # the tag, so its node_modules hashes can be stale. Recheck on each tag
-        # bump and drop this once upstream's hashes match.
+        # Upstream's node_modules hashes can be stale; recheck on each tag bump.
         nodeModulesHash =
           {
             aarch64-linux = "sha256-kMJT+JS4PHtnV42JpjNrNETRMwcJhG7f2U4n7jb0Nyc=";
@@ -42,10 +39,7 @@
             ../patches/opencode-plugin-model-set.diff
             ../patches/opencode-plugin-form-location.diff
           ];
-          # build.ts re-exports `extension`/`subprotocol` from "ws", which only
-          # bun >= 1.4.4's built-in ws provides; the nix bun (1.4.2) lacks them and
-          # the compiled binary dies at startup with "Export named 'extension' not
-          # found in module 'ws'". Drop this once the nix bun catches up.
+          # The nix bun (1.4.2) lacks two `ws` exports that build.ts re-exports; drop with bun >= 1.4.4.
           postPatch = (old.postPatch or "") + ''
             substituteInPlace packages/cli/script/build.ts \
               --replace-fail \

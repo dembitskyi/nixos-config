@@ -8,6 +8,7 @@ import {
 	access,
 	applyPreset,
 	type Crew,
+	type Extras,
 	type Chains,
 	emptyCrew,
 	fallbackText,
@@ -24,9 +25,11 @@ import {
 	readCrew,
 	readChainName,
 	readChains,
+	readExtras,
 	readPresets,
 	routeText,
 	selectedChain,
+	toggleExtra,
 	withChain,
 	withCrew,
 	withRules,
@@ -188,6 +191,7 @@ type Choice =
 	| { kind: "away" }
 	| { kind: "idle" }
 	| { kind: "fallback" }
+	| { kind: "extra"; name: string }
 	| { kind: "reset" }
 
 function members(agents: readonly AgentInfo[]) {
@@ -367,6 +371,7 @@ async function edit(
 	presets: Presets,
 	fallback: FallbackOptions,
 	idle: IdleOptions,
+	extras: Extras,
 ): Promise<Change | undefined> {
 	const { crew } = state
 	const chain = selectedChain(crew, fallback.chains, fallback.defaultChain)
@@ -423,6 +428,12 @@ async function edit(
 						},
 					]
 				: []),
+			...Object.entries(extras).map(([name, extra]) => ({
+				title: name,
+				value: { kind: "extra", name } as Choice,
+				description: [crew.extras?.includes(name) ? "On" : "Off", extra.description].filter(Boolean).join(" · "),
+				category: "Extra tools",
+			})),
 			{
 				title: "Reset",
 				value: { kind: "reset" },
@@ -469,6 +480,10 @@ async function edit(
 			return editIdle(context, crew, idle)
 		case "fallback":
 			return editFallback(context, crew, fallback, chain)
+		case "extra": {
+			const next = toggleExtra(crew, choice.name)
+			return { crew: next, summary: `${choice.name} ${next.extras?.includes(choice.name) ? "on" : "off"}` } satisfies Change
+		}
 		case "reset":
 			return { crew: emptyCrew(), summary: "reset" } satisfies Change
 		default:
@@ -535,6 +550,7 @@ export async function open(
 	presets: Presets,
 	fallback: FallbackOptions = NO_FALLBACK,
 	idle: IdleOptions = NO_IDLE,
+	extras: Extras = {},
 ) {
 	const route = context.ui.router.current()
 	if (route.type !== "session" || !route.sessionID) {
@@ -549,14 +565,14 @@ export async function open(
 			context.client.agent.list({ location }),
 		])
 		const state = { crew: readCrew(session.metadata?.[KEY]), session, agents }
-		const change = await edit(context, location, state, presets, fallback, idle)
+		const change = await edit(context, location, state, presets, fallback, idle, extras)
 		if (!change) return
 		if (change.root) await checkModel(context, location, change.root)
 		remember(root, change.crew)
 		await context.client.session.update({
 			sessionID: root,
 			metadata: withCrew(session.metadata, change.crew),
-			permissions: withRules(session.permissions, change.crew),
+			permissions: withRules(session.permissions, change.crew, extras),
 		})
 		if (change.root) {
 			try {
@@ -690,6 +706,7 @@ export default {
 		const presets = readPresets(context.options.presets)
 		const fallback = readFallbackOptions(context.options)
 		const idle = readIdleOptions(context.options)
+		const extras = readExtras(context.options.extras)
 		const stop = Object.keys(fallback.chains).length > 0 ? watch(context, fallback.minutes) : undefined
 		// Keymap layers need the app's keymap provider, so register from an app slot.
 		context.ui.slot({
@@ -706,7 +723,7 @@ export default {
 							group: "Session",
 							palette: true,
 							slash: { name: "crew" },
-							run: () => void open(context, presets, fallback, idle),
+							run: () => void open(context, presets, fallback, idle, extras),
 						},
 						{
 							id: "crew.scope",

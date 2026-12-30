@@ -1,7 +1,5 @@
-# Named action sets for agent allow-lists (`mine.home.opencode.agents.<name>.tools`).
-# Entries are OpenCode V2 permission actions: built-in tool names, plugin tool
-# names, or `<server>_<tool>` for MCP tools. Wildcards are allowed and a `!`
-# prefix denies, so a set may narrow its own wildcard.
+# Named action sets for agent allow-lists: tool names or `<server>_<tool>`;
+# wildcards allowed, a `!` prefix denies.
 {
   read = [
     "read"

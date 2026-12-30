@@ -5,31 +5,30 @@
   ...
 }:
 let
-  setupModemEM7455 = pkgs.writeShellScriptBin "setupModem" ''
-    #!/bin/bash
-    set -x
-    DEVICE_ID=$1
-    DEVICE_PATH="/dev/ttyEM7455-3"
-    if [[ $DEVICE_ID == "3" ]]; then
-      ${pkgs.coreutils}/bin/sleep 300  # Wait for modem to fully initialize
-      echo -e 'AT+CPMS="ME","ME","ME"\r' > $DEVICE_PATH
-      echo -e 'AT+CPMS?\r' > $DEVICE_PATH
-      echo "EM7455: Custom setup completed for device $DEVICE_PATH"
-    fi
-  '';
+  # AT ports show up as /dev/tty<NAME>-N.
+  modems = {
+    EM7455 = {
+      vendor = "1199";
+      product = "9071";
+    };
+    EC25 = {
+      vendor = "2c7c";
+      product = "0125";
+    };
+  };
 
-  setupModemEC25 = pkgs.writeShellScriptBin "setupModem" ''
-    #!/bin/bash
-    set -x
-    DEVICE_ID=$1
-    DEVICE_PATH="/dev/ttyEC25-3"
-    if [[ $DEVICE_ID == "3" ]]; then
-      ${pkgs.coreutils}/bin/sleep 300  # Wait for modem to fully initialize
-      echo -e 'AT+CPMS="ME","ME","ME"\r' > $DEVICE_PATH
-      echo -e 'AT+CPMS?\r' > $DEVICE_PATH
-      echo "EC25: Custom setup completed for device $DEVICE_PATH"
-    fi
-  '';
+  # Keeps received SMS in the modem's own memory.
+  setup =
+    name:
+    pkgs.writeShellScript "setup-modem-${name}" ''
+      [ "$1" = 3 ] || exit 0
+      port=/dev/tty${name}-3
+      ${pkgs.coreutils}/bin/sleep 300 # The modem takes this long to settle.
+      printf 'AT+CPMS="ME","ME","ME"\r\n' > "$port"
+      printf 'AT+CPMS?\r\n' > "$port"
+    '';
+
+  unit = name: "modem-${lib.toLower name}-init@";
 in
 {
 
@@ -39,7 +38,6 @@ in
 
   config = lib.mkIf config.mine.modem.enable {
     services.dbus.packages = [ pkgs.modemmanager ];
-    systemd.services.ModemManager.enable = true;
     networking.modemmanager.enable = true;
     security.polkit.enable = true;
 
@@ -49,37 +47,32 @@ in
       libmbim
     ];
 
-    services.udev.extraRules = ''
-      # All EM7455 AT ports → ttyEM7455-N (0,1,2...)
-      ACTION=="add" SUBSYSTEM=="tty", ATTRS{idVendor}=="1199", ATTRS{idProduct}=="9071", \
-        SYMLINK+="ttyEM7455-%n", MODE="0666", GROUP="dialout", \
-        TAG+="systemd", ENV{SYSTEMD_WANTS}="modem-em7455-init@%n.service", ENV{ID_MM_DEVICE_IGNORE}="1"
+    services.udev.extraRules = lib.concatStrings (
+      lib.mapAttrsToList (name: id: ''
+        ACTION=="add" SUBSYSTEM=="tty", ATTRS{idVendor}=="${id.vendor}", ATTRS{idProduct}=="${id.product}", \
+          SYMLINK+="tty${name}-%n", MODE="0660", GROUP="dialout", \
+          TAG+="systemd", ENV{SYSTEMD_WANTS}="${unit name}%n.service", ENV{ID_MM_DEVICE_IGNORE}="1"
+      '') modems
+    );
 
-      # Quectel Wireless Solutions Co., # Ltd. EC25 LTE modem
-      ACTION=="add" SUBSYSTEM=="tty", ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0125", \
-        SYMLINK+="ttyEC25-%n", MODE="0666", GROUP="dialout", \
-        TAG+="systemd", ENV{SYSTEMD_WANTS}="modem-ec25-init@%n.service", ENV{ID_MM_DEVICE_IGNORE}="1"
-    '';
-
-    systemd.services."modem-em7455-init@" = {
-      description = "EM7455 Modem Setup Service";
-      serviceConfig = {
-        Type = "oneshot";
-        ExecStart = "${setupModemEM7455}/bin/setupModem %i";
+    systemd.services = {
+      ModemManager = {
+        enable = true;
+        wantedBy = [
+          "multi-user.target"
+          "network.target"
+        ];
       };
-    };
-
-    systemd.services."modem-ec25-init@" = {
-      description = "EC25 Modem Setup Service";
-      serviceConfig = {
-        Type = "oneshot";
-        ExecStart = "${setupModemEC25}/bin/setupModem %i";
-      };
-    };
-
-    systemd.services.ModemManager.wantedBy = [
-      "multi-user.target"
-      "network.target"
-    ];
+    }
+    // lib.mapAttrs' (
+      name: _:
+      lib.nameValuePair (unit name) {
+        description = "${name} modem setup";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${setup name} %i";
+        };
+      }
+    ) modems;
   };
 }

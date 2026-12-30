@@ -1,9 +1,5 @@
-# Unified vLLM module.
-# Exposes a single mine.vllm.* option namespace and shared service plumbing.
-# Backend-specific bits live in docker.nix and native.nix.
-# Multi-model: one systemd unit per entry in mine.vllm.activeModels, none
-# wantedBy multi-user.target — they are started on demand by llama-swap
-# (see swap.nix).
+# vLLM: one unit per active model, started on demand by llama-swap (swap.nix);
+# backends in docker.nix and native.nix.
 {
   lib,
   config,
@@ -378,8 +374,6 @@ in
       "d ${cfg._stateDir}/models 0755 vllm vllm -"
     ];
 
-    # Generate one shared service skeleton per active model. Backends
-    # (docker.nix / native.nix) fill in ExecStart.
     systemd.services = lib.listToAttrs (
       map (modelKey: {
         name = unitName modelKey;
@@ -391,11 +385,7 @@ in
             Type = "simple";
             User = "vllm";
             Group = "vllm";
-            # Never restart on our own: llama-swap owns the lifecycle. Its
-            # `systemctl start --wait` returns at the first crash and it marks
-            # the model stopped without running cmdStop, so Restart= would
-            # relaunch a failing model (e.g. one short of free VRAM) forever,
-            # outside llama-swap's view. The next request starts it again.
+            # llama-swap owns the lifecycle; a restart here would loop a failing model.
             Restart = "no";
             LimitNOFILE = "65536";
             Environment = [ "HOME=${cfg._stateDir}" ];

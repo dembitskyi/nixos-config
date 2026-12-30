@@ -8,8 +8,7 @@ let
   cfg = config.mine.trilium;
   aiCfg = cfg.ai;
 
-  # The release's bundled node, patched by autoPatchelf, segfaults in glibc
-  # 2.44's loader; run it on nixpkgs' node of the same major (same addon ABI).
+  # The bundled node crashes under glibc 2.44; nixpkgs' node of the same major runs it.
   node = pkgs.nodejs_24;
   trilium = pkgs.trilium-server.overrideAttrs (old: {
     postInstall = (old.postInstall or "") + ''
@@ -21,16 +20,8 @@ let
     '';
   });
 
-  # Trilium routes OpenAI-compatible backends (vLLM, llama.cpp-server,
-  # LiteLLM) through an OpenAI-protocol provider with a custom base URL.
-  # The settings live as rows in the `options` table; ETAPI exposes no
-  # options endpoint, so a oneshot seeds them with the same SQL Trilium
-  # itself uses. Reads go through the in-memory becca cache, so the
-  # seeder restarts trilium-server, but only when a value actually
-  # changed. seed.py detects the Trilium options schema at runtime
-  # (0.104.x uses experimentalFeatures + llmProviders, newer releases
-  # use aiSelectedProvider + per-provider rows), so one config survives
-  # Trilium upgrades.
+  # AI settings are rows in Trilium's `options` table, which its API does not
+  # expose: seed.py writes them and restarts the server when one changed.
   providerTables = {
     openai = {
       baseUrl = "openaiBaseUrl";
@@ -50,18 +41,12 @@ let
   };
   table = providerTables.${aiCfg.provider};
 
-  # Trilium 0.104.x names its provider type "openai-compatible"; the newer
-  # scheme reuses the nix provider name directly.
   legacyTypes = {
     openai = "openai-compatible";
     ollama = "ollama";
     anthropic = "anthropic";
   };
 
-  # Backend facts for seed.py, serialized as JSON (always valid, no
-  # templating). An empty API key is valid: Trilium treats the key as
-  # optional for OpenAI-compatible endpoints without authentication; a
-  # secret key arrives separately via --key-file at runtime.
   aiJson = pkgs.writeText "trilium-ai.json" (
     builtins.toJSON {
       inherit (aiCfg) providerId;
@@ -77,6 +62,24 @@ in
 
   options = {
     mine.trilium.enable = lib.mkEnableOption "enable trilium server";
+
+    mine.trilium.port = lib.mkOption {
+      type = lib.types.port;
+      default = 12783;
+      description = "Local port of the Trilium server.";
+    };
+
+    mine.trilium.dataDir = lib.mkOption {
+      type = lib.types.str;
+      default = "/var/lib/trilium";
+      description = "Directory holding the Trilium database.";
+    };
+
+    mine.trilium.hostName = lib.mkOption {
+      type = lib.types.str;
+      default = "notes.localhost";
+      description = "Name of the nginx virtual host in front of Trilium.";
+    };
 
     mine.trilium.ai = {
       enable = lib.mkEnableOption "Trilium AI/LLM features";
@@ -144,11 +147,10 @@ in
         enable = true;
         package = trilium;
         host = "127.0.0.1";
-        port = config.variables.trilium-port;
-        dataDir = "/persistent/var/lib/trilium";
+        inherit (cfg) port dataDir;
         nginx = {
           enable = true;
-          hostName = "notes.vmserver.vnet";
+          inherit (cfg) hostName;
         };
       };
     })
@@ -169,9 +171,7 @@ in
         }
       ];
 
-      # Least-privilege restart for the seeder: the trilium user may
-      # restart only trilium-server.service, mirroring the llama-swap
-      # polkit rule for vllm-*.service in ../vllm/swap.nix.
+      # The trilium user may restart trilium-server.service and nothing else.
       security.polkit.extraConfig = ''
         polkit.addRule(function(action, subject) {
           if (action.id == "org.freedesktop.systemd1.manage-units" &&

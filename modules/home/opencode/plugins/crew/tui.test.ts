@@ -648,3 +648,26 @@ describe("/scope", () => {
 		expect(gone.run.toasts.at(-1)?.message).toBe("Scope forgotten.")
 	})
 })
+
+test("an extra is off until chosen, and the choice reaches the session's rules", async () => {
+	const extras = { lights: { tools: ["lights_*"], description: "The lamps" } }
+	let row: string | undefined
+	const select: Select = async (options) => {
+		const option = options.options.find((option) => option.title === "lights")
+		row = option?.description
+		return option?.value
+	}
+	const first = fake({ select })
+	await open(first.context, presets, undefined, undefined, extras)
+	expect(row).toBe("Off · The lamps")
+	const allow: Rule = { action: "lights_*", resource: "*", effect: "allow" }
+	expect(first.updates[0]?.permissions).toContainEqual(allow)
+	expect(first.updates[0]?.metadata?.[KEY]).toMatchObject({ extras: ["lights"], away: true })
+
+	const second = fake({ select, session: { ...rootSession(), ...first.updates[0] } })
+	await open(second.context, presets, undefined, undefined, extras)
+	expect(row).toBe("On · The lamps")
+	expect(second.updates[0]?.permissions).not.toContainEqual(allow)
+	expect(second.updates[0]?.permissions).toContainEqual(bash)
+	expect(second.toasts.at(-1)?.message).toBe("Crew: lights off")
+})

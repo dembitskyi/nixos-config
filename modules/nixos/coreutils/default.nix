@@ -81,7 +81,6 @@
       go
       gdb
       bat
-      #steam-run - does not work on aarch64
       cryptsetup
       delta
       curl
@@ -100,7 +99,6 @@
       netcat
       nmap
       openssl
-      pciutils
       ripgrep
       sops
       sqlite-interactive
@@ -108,10 +106,8 @@
       tree
       unzip
       usbutils
-      wget
       wireguard-tools
       zip
-      tmux
       fastfetch
       apacheHttpd
     ];

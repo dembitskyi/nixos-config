@@ -1,6 +1,4 @@
-# AI web search over CDP, driving the persistent ai-browser on port 9222.
-# Connects to the existing Chrome only (connect_over_cdp), so no browser
-# download is needed — just the playwright Python package.
+# AI web search that drives the running AI browser.
 {
   writeShellApplication,
   python3,

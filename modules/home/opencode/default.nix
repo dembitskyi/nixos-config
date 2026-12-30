@@ -10,12 +10,10 @@ let
   tools = import ./tools.nix;
   jsonFormat = pkgs.formats.json { };
 
-  # AI web search over CDP, driving the persistent ai-browser on port 9222.
-  # Backs the `websearch` tool through the host plugin.
+  # Web search through the AI browser, behind the `websearch` tool.
   ai-search = pkgs.callPackage ./ai-search.nix { };
 
-  # Local plugins must be directories: OpenCode loads `index.ts` (or
-  # `server.ts`) on the server and `tui.ts` in the terminal client.
+  # OpenCode loads a plugin directory's `index.ts` on the server and `tui.ts` in the client.
   hostPlugin = ./plugins/host;
 
   # Fallback chains without the unset reasons, as the crew plugins read them.
@@ -23,6 +21,7 @@ let
     _: lib.mapAttrs (_: lib.filterAttrs (_: target: target != null))
   ) cfg.crewFallback;
   crewOptions = {
+    extras = cfg.crewExtras;
     presets = cfg.crewPresets;
     fallback = crewFallback;
     fallbackMinutes = cfg.crewFallbackMinutes;
@@ -96,8 +95,7 @@ let
 
   renderRule = rule: { inherit (rule) action resource effect; };
 
-  # Playbook skills follow what an agent can start: `crew` and `crew-<id>` for
-  # the subagents it may launch. /crew narrows them further per session.
+  # An agent gets the playbooks of the subagents it may launch.
   playbookRules =
     agent:
     map (rules.rule "deny" "skill") [
@@ -151,9 +149,7 @@ let
     tools = lib.mkDefault subagentTools;
   };
 
-  # Read-only members inspect code, run checks, and research: no edit tool and
-  # only GitHub's read actions. They keep the shell for git and tests, so their
-  # prompts still govern what it may change.
+  # Read-only members: no edit tool, GitHub read actions only.
   inspectTools = lib.concatLists [
     tools.read
     [
@@ -178,9 +174,7 @@ let
     "vision"
   ];
 
-  # The Nix-provided skills as one directory of real files, added through the
-  # `skills` setting. Symlinked SKILL.md files would make OpenCode watch their
-  # parent, /nix/store, recursively.
+  # Real files: with symlinks OpenCode would watch /nix/store.
   skillsDir = pkgs.runCommand "opencode-skills" { } ''
     mkdir -p "$out"
     ${lib.concatStrings (
@@ -303,6 +297,25 @@ in
         `warming` duration when cache warming is on.
       '';
     };
+    crewExtras = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            tools = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              example = [ "example_*" ];
+              description = "Permission actions, wildcards allowed.";
+            };
+            description = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+            };
+          };
+        }
+      );
+      default = { };
+      description = "Tools that stay off until a session turns them on in `/crew`, which remembers it for that session.";
+    };
     crewPresets = lib.mkOption {
       type = lib.types.attrsOf (lib.types.attrsOf lib.types.str);
       default = { };
@@ -423,6 +436,15 @@ in
         preset is selected; Reset in `/crew` returns a session to it.
       '';
     };
+    automationDisabled = lib.genAttrs [ "mcpServers" "plugins" ] (
+      kind:
+      lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = "The ${kind} that automation sessions do without.";
+      }
+    );
+
     automationConfig = lib.mkOption {
       inherit (jsonFormat) type;
       readOnly = true;
@@ -505,8 +527,6 @@ in
           ];
         };
 
-        # Built-in research subagent, given dev's tools (but no questions) and
-        # the shared research prompt.
         general = {
           description = "General-purpose assistant for software and configuration research, local code inspection, and web search.";
           model = lib.mkDefault "${opusModel}#medium";
@@ -514,10 +534,7 @@ in
           tools = lib.mkDefault subagentTools;
         };
 
-        # OpenCode applies the built-in explore agent's own rules (a deny-all
-        # that re-allows search, read, and shell) before the global ones, so
-        # the global edit allow would let it change files. Its configured rules
-        # come last: keep it read-only and re-apply the shared exceptions.
+        # Its built-in rules come before the global ones, so these keep it read-only.
         explore = {
           model = lib.mkDefault "${sonnetModel}#xhigh";
           permissions =
@@ -629,18 +646,15 @@ in
       automationConfig = {
         agents = lib.mapAttrs renderAgent cfg.automationAgents;
         # One-shot automation sessions need no Ghidra JVM.
-        mcp.servers = lib.optionalAttrs (cfg.mcpServers ? mcp_ghidra) {
-          mcp_ghidra = cfg.mcpServers.mcp_ghidra // {
-            disabled = true;
-          };
-        };
+        mcp.servers = lib.genAttrs (
+          lib.optional (cfg.mcpServers ? mcp_ghidra) "mcp_ghidra" ++ cfg.automationDisabled.mcpServers
+        ) (name: cfg.mcpServers.${name} // { disabled = true; });
         # One-shot automation sessions need no subagent controls.
-        plugins = [ "-crew" ];
+        plugins = map (name: "-${name}") ([ "crew" ] ++ cfg.automationDisabled.plugins);
       };
     };
 
-    # Only the curated pool skills are deployed; pruning also clears stale skill
-    # directories, such as those of skills now served from the store.
+    # Only the chosen skills are deployed; the rest is pruned.
     mine.home.ai-skills.include = cfg.skills;
 
     xdg.desktopEntries.opencode = {
@@ -685,7 +699,12 @@ in
         update = "disable";
         websearch.provider = "ai-search";
         skills = [ "${skillsDir}" ];
-        permissions = rules.global ++ map renderRule cfg.permissions;
+        permissions =
+          rules.global
+          ++ lib.concatMap (extra: map (tool: rules.rule "deny" tool "*") extra.tools) (
+            lib.attrValues cfg.crewExtras
+          )
+          ++ map renderRule cfg.permissions;
         agents = lib.mapAttrs renderAgent cfg.agents;
         mcp.servers = cfg.mcpServers;
         commands.grill-me = {

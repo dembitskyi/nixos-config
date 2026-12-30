@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 
-tmp_dir="/tmp/cliphist_previews"
+tmp_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/cliphist-previews.XXXXXX") || exit 1
 
 trap 'rm -rf "$tmp_dir"' EXIT
-
-mkdir -p "$tmp_dir"
 
 read -r -d '' gawk_prog <<EOF
 /^[0-9]+\s<meta http-equiv=/ { next }

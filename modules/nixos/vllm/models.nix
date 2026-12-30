@@ -1,11 +1,7 @@
-# Default model definitions for vLLM.
-# Users can extend this set via mine.vllm.models.
 { pkgs }:
 let
-  # Shared base for the two Qwen3.8-Flash-Next NVFP4 variants below (native
-  # 256K and the long-context 850K one): one 96GB card (TP=1), 51B PLE n-gram
-  # table offloaded to host RAM, digest-pinned image so the overlays stay
-  # line-exact.
+  # Shared base of the two Qwen3.8-Flash-Next NVFP4 variants: one 96 GB card,
+  # n-gram table in host RAM, image pinned by digest for the overlays.
   flashNextOverlayDir = ./overlays/qwen3.8-flash-next-nvfp4;
   flashNextOverlay = src: dst: "${flashNextOverlayDir}/${src}:${dst}:ro";
   # Common vLLM args; smaller batchedTokens = less activation = more KV headroom.
@@ -40,10 +36,7 @@ let
       )
     }";
 
-  # fp8_e4m3 / nvfp4 KV cache on the QSA attention path (vLLM PR #54846),
-  # generated from andreasgru's kvq-patch.py against the pinned image; lifts the
-  # QSA kernel's BF16-only KV guard. Only used by the variant that sets
-  # --kv-cache-dtype.
+  # fp8/nvfp4 KV cache on the QSA attention path (vLLM PR #54846).
   flashNextKvqPatches =
     let
       kvq = sub: patch: {
@@ -68,8 +61,7 @@ let
     gpuMemoryUtilization = 0.94;
     toolCallParser = "qwen3_xml";
     reasoningParser = "qwen3";
-    # MTP speculative decoding; relies on the mtp.py + modelopt.py overlays
-    # below (vLLM #55496, PR #55513).
+    # MTP speculative decoding, with the mtp.py and modelopt.py overlays below.
     speculativeConfig = {
       method = "mtp";
       num_speculative_tokens = 3;
@@ -81,16 +73,13 @@ let
       TORCH_CUDA_ARCH_LIST = "12.0f";
       PYTORCH_ALLOC_CONF = "expandable_segments:True";
     };
-    # SYS_PTRACE: torch CUDA IPC (pidfd_getfd) for PLE offload — also needs
-    # host kernel.yama.ptrace_scope=0. SYS_NICE/seccomp: defensive.
+    # SYS_PTRACE: torch CUDA IPC for the table offload; needs kernel.yama.ptrace_scope=0.
     extraDockerArgs = [
       "--cap-add SYS_PTRACE"
       "--cap-add SYS_NICE"
       "--security-opt seccomp=unconfined"
     ];
-    # connector.py: fixes the PLE-offload warmup deadlock (model stream
-    # parks on cuStreamWaitValue vs the connector's _input_ready_event).
-    # vLLM PLE offload: #53899.
+    # connector.py fixes a warmup deadlock of the table offload (vLLM #53899).
     extraMounts = [
       (flashNextOverlay "connector.py" "/usr/local/lib/python3.12/dist-packages/vllm/v1/ple_offload/connector.py")
     ];
@@ -101,9 +90,7 @@ let
         target = "/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/ple_layer.py";
         patch = ./overlays/qwen3.8-flash-next-nvfp4/ple_layer.py.patch;
       }
-      # MTP FP8_PB_WO/BLOCK_SCALES experts (vLLM #55496, PR #55513): mtp.py
-      # remaps the draft's quantized_layers index, modelopt.py routes those
-      # experts to block-FP8. Fixes "has no parameter 'w2_weight_scale_inv'".
+      # MTP block-FP8 experts (vLLM PR #55513).
       {
         target = "/usr/local/lib/python3.12/dist-packages/vllm/models/qwen3_8_flash_next/nvidia/mtp.py";
         patch = ./overlays/qwen3.8-flash-next-nvfp4/mtp.py.patch;
@@ -130,8 +117,7 @@ let
     "--engram-config ${pkgs.lib.escapeShellArg (builtins.toJSON { cpu_offload = false; })}"
   ];
 
-  # Qwen4-35B-A3B, official FP8 checkpoint: 1M native context, NVFP4 KV
-  # cache, ~40 GB weights + ~21 GB n-gram table.
+  # Official FP8 checkpoint: 1M context, NVFP4 KV cache.
   qwen4Base = {
     huggingfaceId = "Qwen/Qwen4-35B-A3B-FP8";
     servedName = "Qwen4-35B-A3B";
@@ -157,9 +143,7 @@ in
 
   "qwen3.8-flash-next-nvfp4-850k" = flashNextBase // {
     servedName = "Qwen3.8-Flash-Next-NVFP4-850K";
-    # YaRN 262144 -> 870400 (factor 3.3203125). fp8 KV (QSA patch below) at
-    # util 0.98 sits right at the fp8 ceiling on this 96GB card; batched 2048
-    # buys the activation headroom to fit. fp8 KV + MTP is untested upstream.
+    # YaRN 262144 -> 870400; fp8 KV cache sits at the card's limit.
     maxModelLen = 870400;
     gpuMemoryUtilization = 0.98;
     speculativeConfig = flashNextBase.speculativeConfig // {
@@ -204,8 +188,7 @@ in
 
   "qwen4-35b-a3b" = qwen4Base;
 
-  # Community NVFP4 build (ModelOpt mixed precision, FP8 KV cache): ~25 GB
-  # weights + ~21 GB table. Revision pinned because the repo ships code.
+  # Community NVFP4 build; revision pinned because the repo ships code.
   "qwen4-35b-a3b-nvfp4" = qwen4Base // {
     huggingfaceId = "local-inference-lab/Qwen4-35B-A3B-NVFP4";
     servedName = "Qwen4-35B-A3B-NVFP4";

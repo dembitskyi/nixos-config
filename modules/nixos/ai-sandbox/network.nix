@@ -47,8 +47,11 @@ let
     };
     service = {
       description = "Host port ${port} in the AI sandbox (proxy)";
+      bindsTo = [ "%N.socket" ];
+      after = [ "%N.socket" ];
       serviceConfig = {
         ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd 127.0.0.1:${port}";
+        LimitNOFILE = 8192;
         DynamicUser = true;
       };
     };
@@ -71,6 +74,7 @@ let
       description = "Sandbox port ${port} on the host (proxy)";
       serviceConfig = {
         ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd ${net.address}:${port}";
+        LimitNOFILE = 8192;
         DynamicUser = true;
       };
     };
@@ -142,7 +146,7 @@ in
         default = [ ];
         example = [
           "10.233.0.1"
-          "10.100.0.4"
+          "192.0.2.10"
         ];
         description = "Host addresses the published ports listen on (the cable's host end, a tunnel's address); none publishes nothing.";
       };

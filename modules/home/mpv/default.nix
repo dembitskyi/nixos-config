@@ -2,7 +2,6 @@
   lib,
   config,
   pkgs,
-  variables,
   ...
 }:
 {
@@ -201,7 +200,7 @@
         wayland-edge-pixels-touch = 0;
         screenshot-format = "webp";
         screenshot-webp-lossless = true;
-        screenshot-directory = "/home/${variables.username}/Pictures/Screenshots/mpv";
+        screenshot-directory = "${config.home.homeDirectory}/Pictures/Screenshots/mpv";
         screenshot-sw = true;
         input-default-bindings = false;
       };

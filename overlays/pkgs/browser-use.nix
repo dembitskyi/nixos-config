@@ -1,8 +1,6 @@
 { pkgs, ... }:
 let
-  # Defined in a let-block so inline derivations can reference each other
-  # (e.g. bubus → uuid7). Once these land in nixpkgs, remove them from here
-  # and drop the corresponding entries from the callPackage override set below.
+  # Python packages nixpkgs lacks; drop each once it lands there.
 
   uuid7 = pkgs.python3Packages.buildPythonPackage rec {
     pname = "uuid7";
@@ -157,8 +155,6 @@ let
   fetch-use = pkgs.python3Packages.buildPythonPackage rec {
     pname = "fetch-use";
     version = "0.4.0";
-    # Required by browser-harness; zero runtime dependencies of its own.
-    # No sdist build needed — install directly from wheel.
     src = pkgs.fetchurl {
       url = "https://files.pythonhosted.org/packages/57/97/d4104692aa5c99a30fea22b5adffd2ce35b1ad86ae5236766cfc1ae468f1/fetch_use-0.4.0-py3-none-any.whl";
       hash = "sha256-t4hfKQfnkgNz+nXc2wCv1uYDolqe4hUaoogfVGXhosA=";
@@ -169,8 +165,7 @@ let
   browser-harness = pkgs.python3Packages.buildPythonPackage rec {
     pname = "browser-harness";
     version = "0.1.13";
-    # Vendored into browser-use 0.13+; only imported by the interactive CLI
-    # path, never by `--mcp`. Installed from wheel.
+    # Only the interactive CLI imports it.
     src = pkgs.fetchurl {
       url = "https://files.pythonhosted.org/packages/4a/bd/f166cf9a465eff436048d25851ab28b0d798af02b56998127a4165227fc4/browser_harness-0.1.13-py3-none-any.whl";
       hash = "sha256-JJFFnkv8Duiuoi3GxGgPwPeRt7pVNEYyPFDSiDRJ12k=";
@@ -185,17 +180,11 @@ let
       ]
       ++ [ fetch-use ]; # from the same let-block
 
-    # The wheel METADATA pins exact versions (e.g. websockets==15.0.1);
-    # nixpkgs carries newer ones. The real runtime deps are provided via
-    # propagatedBuildInputs above, so skip the literal wheel metadata check.
+    # The wheel pins exact versions; nixpkgs carries newer ones.
     dontCheckRuntimeDeps = true;
   };
 
-  # browser-use 0.13's MCP server needs the mcp 2.x lowlevel API
-  # (Server.add_request_handler); nixpkgs only carries 1.29. The 2.x line
-  # depends on mcp-types and httpx2; httpx2 comes from nixpkgs so it does not
-  # clash with the copy anthropic pulls in. Pure-Python wheels, installed with
-  # nixpkgs-provided deps.
+  # browser-use's MCP server needs the mcp 2.x API; nixpkgs has 1.x.
   mcp-types = pkgs.python3Packages.buildPythonPackage rec {
     pname = "mcp-types";
     version = "2.1.1";
@@ -392,8 +381,7 @@ pkgs.python3Packages.callPackage
         ];
       };
 
-      # Prevent playwright from downloading browsers at build time.
-      # At runtime set: PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers
+      # No browser download at build time; set PLAYWRIGHT_BROWSERS_PATH at runtime.
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
 
       pythonImportsCheck = [ "browser_use" ];

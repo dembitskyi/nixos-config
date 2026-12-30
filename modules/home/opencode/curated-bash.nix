@@ -1,9 +1,5 @@
-# Shell policy shared by opencode (permissions.nix), Claude Code and Codex.
-# Allow-by-default: an enumerated allow-list is unmaintainable because each
-# segment of a compound command is checked separately, so one unlisted `echo`
-# makes the whole line prompt. The real boundary is the systemd AI sandbox
-# (see modules/nixos/ai-sandbox). Only genuinely destructive or
-# unattended-unsafe commands are named here, plus read-only exceptions to them.
+# Shell policy shared by the agents: allow by default, with the destructive
+# commands named here. The sandbox is the real boundary.
 {
   "*" = "allow";
 
@@ -21,8 +17,7 @@
   "nh os switch*" = "deny";
   "nh os test*" = "deny";
 
-  # Read-only queries. Only opencode applies allow entries; Claude Code and
-  # Codex take just the denies.
+  # Only opencode applies allow entries.
   "nixos-rebuild list-generations*" = "allow";
   "nix profile list*" = "allow";
   "nix profile history*" = "allow";

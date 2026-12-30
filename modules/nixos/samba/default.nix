@@ -15,9 +15,8 @@
       openFirewall = true;
 
       settings.global = {
-        "map to guest" = "Never"; # Disable guest access
+        "map to guest" = "Never";
         "server min protocol" = "SMB2_02";
-        "ntlm auth" = "yes"; # Enable NTLM authentication
         security = "user";
       };
 
@@ -25,9 +24,9 @@
         path = "/srv/shared";
         browseable = true;
         writable = true;
-        validUsers = [ "${config.variables.username}" ]; # Only allow this user
+        validUsers = [ config.variables.username ];
         guestOk = false;
-        forceUser = "${config.variables.username}"; # Force all access under 'myuser' system account
+        forceUser = config.variables.username;
       };
     };
 

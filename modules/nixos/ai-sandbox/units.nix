@@ -6,7 +6,7 @@
 }:
 let
   cfg = config.mine.ai-sandbox;
-  userHome = "/${config.variables.homePrefix}/${config.variables.username}";
+  userHome = config.variables.homeDirectory;
   telemetryOptOut = import ./telemetry.nix;
 
   netns = "/run/netns/ai-sandbox";
@@ -202,7 +202,15 @@ in
         ++ lib.optionals useProxy [
           "HTTP_PROXY=${proxyUrl}"
           "HTTPS_PROXY=${proxyUrl}"
-          "NO_PROXY=127.0.0.1,localhost"
+          "NO_PROXY=${
+            lib.concatStringsSep "," (
+              [
+                "127.0.0.1"
+                "localhost"
+              ]
+              ++ config.mine.ai-sandbox.network.allowedPrivateAddresses
+            )
+          }"
           "NODE_EXTRA_CA_CERTS=${caBundle}"
           "CODEX_CA_CERTIFICATE=${caBundle}"
           "UV_SYSTEM_CERTS=1"
@@ -257,11 +265,13 @@ in
           status=$?
           if [ "''${finished:-}" = "$server" ]; then
             touch /tmp/.server-exited
+            echo "${name}: its server exited with status $status" >&2
             exit "$status"
           fi
           if [ -n "$(${lib.getExe' pkgs.iproute2 "ss"} -Htn state established '( sport = :${backend} )')" ] || busy; then
             idle=0
           elif [ "$((idle += 1))" -ge ${toString cfg.idleMinutes} ]; then
+            echo "${name}: unused for ${toString cfg.idleMinutes} minutes, stopping until the next connection"
             kill "$server"
             wait "$server"
             exit 0
@@ -274,6 +284,7 @@ in
         }
         until ready; do
           if [ -e /tmp/.server-exited ]; then
+            echo "${name}: its server exited before it was ready" >&2
             exit 1
           fi
           ${sleep} 0.2
@@ -313,6 +324,8 @@ in
         };
         Service = {
           ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd 127.0.0.1:${backend}";
+          # Its 256 connections take more than the default 1024 descriptors.
+          LimitNOFILE = 8192;
           Sockets = [
             "${name}-proxy.socket"
             "${name}-proxy-sandbox.socket"

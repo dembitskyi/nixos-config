@@ -1,28 +1,9 @@
-# Centralized AI agent skills.
+# Agent skills: cloned into a cache, then copied to every destination.
+# `update-skills` refreshes the cache; the next rebuild hands it out.
 #
-# On each rebuild the activation script clones missing skill repos into the
-# cache directory and copies them into every configured destination. The
-# `update-skills` command refreshes the cache; run `update` afterwards to
-# redistribute the updated cache to the destinations.
-#
-# The default `sources` list below ships with a curated set of known-good
-# skill repositories. Hosts opt in by setting `enable = true` and may extend
-# the defaults via `sources = [ ... ]` (lists are concatenated by the module
-# system).
-#
-# Notable repos intentionally excluded from the defaults (opt in per host):
-#   - majiayu000/claude-skill-registry: ships with ~170MB of registry/notice
-#     blobs alongside its `skills/` tree; clone size is prohibitive.
-#   - tech-leads-club/agent-skills: nx monorepo, skills are not laid out under
-#     `skills/` and need a custom subpath.
-#   - heilcheng/awesome-agent-skills: directory listing only, no SKILL.md files.
-#
-# Layouts:
-#   skills-subdir  — repo has `skills/<name>/` directories.
-#   marker         — repo has `<name>/SKILL.md` directories at root.
-#   single         — entire repo is one skill (SKILL.md at root). Deployed under repo `name`.
-#   nested         — find every `SKILL.md` recursively, deploy each parent dir.
-#   subpath        — like `skills-subdir` but rooted at `subpath` instead of `skills/`.
+# Layouts: skills-subdir (`skills/<name>/`), marker (`<name>/SKILL.md` at the
+# root), single (the repo is one skill), nested (every `SKILL.md`, any depth),
+# subpath (like skills-subdir, under `subpath`).
 {
   lib,
   config,
@@ -63,8 +44,7 @@ let
   # Quote for embedding into shell scripts.
   shQuote = s: "'${lib.replaceStrings [ "'" ] [ "'\\''" ] s}'";
 
-  # Render the source list as a bash array of pipe-separated entries.
-  # Each entry: "<name>|<url>|<layout>|<subpath>".
+  # Bash array entries: "<name>|<url>|<layout>|<subpath>".
   allSources = cfg.sources ++ cfg.extraSources;
   sourcesArrayLines = lib.concatMapStringsSep "\n" (
     s: "  ${shQuote "${s.name}|${s.url}|${s.layout}|${if s.subpath == null then "" else s.subpath}"}"
@@ -74,12 +54,9 @@ let
   includeArrayLines = lib.concatMapStringsSep "\n" (s: "  ${shQuote s}") cfg.include;
   keepArrayLines = lib.concatMapStringsSep "\n" (s: "  ${shQuote s}") cfg.keep;
 
-  # Cache root as a shell expression. The literal `$HOME` is intentional —
-  # it must be expanded by bash at activation time, not by Nix.
+  # `$HOME` is expanded by bash at activation.
   cacheRootShell = ''"$HOME/${cfg.cacheDir}"'';
 
-  # Activation helpers: bash functions used by the activation script to copy
-  # cached repos into each destination according to layout.
   activationHelpers = ''
     _all_dests() {
       for dest_rel in "''${destinations[@]}"; do
@@ -196,8 +173,7 @@ let
     }
   '';
 
-  # Shell script that pulls every configured source into the cache.
-  # Returns 0 if nothing changed, 2 if at least one repo was cloned or updated.
+  # Exits 2 when a repo was cloned or updated.
   updateSkills = pkgs.writeShellScriptBin "update-skills" ''
     set -u
 

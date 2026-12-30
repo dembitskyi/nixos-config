@@ -5,9 +5,8 @@
   ...
 }:
 let
-  # Self-signed throwaway cert for the default 444 trap vhost. Generated at
-  # build time so no private key is committed to the public repo.
-  ngix-cert-files = pkgs.runCommand "nginx-dummy-cert" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+  # Throwaway certificate for the default vhost, which answers nothing.
+  dummyCert = pkgs.runCommand "nginx-dummy-cert" { nativeBuildInputs = [ pkgs.openssl ]; } ''
     mkdir -p $out/etc/nginx/conf
     openssl req -x509 -newkey rsa:2048 -keyout $out/etc/nginx/conf/dummy.key \
       -out $out/etc/nginx/conf/dummy.crt -days 3650 -nodes \
@@ -24,13 +23,12 @@ in
 
   config = lib.mkIf config.mine.nginx.enable {
 
-    environment.systemPackages = [ ngix-cert-files ];
     services.nginx = {
       enable = true;
       logError = "stderr warn";
 
       virtualHosts."_" = {
-        default = true; # This makes it the default server for unmatched requests
+        default = true;
         listen = [
           {
             addr = "0.0.0.0";
@@ -43,8 +41,8 @@ in
           }
         ];
         onlySSL = true;
-        sslCertificate = "${ngix-cert-files}/etc/nginx/conf/dummy.crt";
-        sslCertificateKey = "${ngix-cert-files}/etc/nginx/conf/dummy.key";
+        sslCertificate = "${dummyCert}/etc/nginx/conf/dummy.crt";
+        sslCertificateKey = "${dummyCert}/etc/nginx/conf/dummy.key";
         locations."/" = {
           extraConfig = ''
             return 444;
@@ -53,8 +51,8 @@ in
       };
     };
     networking.firewall.allowedTCPPorts = [
-      80 # HTTP
-      443 # HTTPS
+      80
+      443
     ];
   };
 }

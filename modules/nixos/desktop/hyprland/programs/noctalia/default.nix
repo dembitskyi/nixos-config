@@ -6,7 +6,7 @@
 }:
 let
   cfg = config.mine.hyprland.noctalia;
-  home = "/home/${config.variables.username}";
+  home = config.variables.homeDirectory;
 
   plugins = {
     "nixos/corner-alert" = ./plugins/corner-alert;
@@ -109,7 +109,7 @@ in
         systemd.enable = true;
         settings = {
           shell = {
-            avatar_path = "${../../icons/avatars/profile.png}";
+            avatar_path = lib.mkIf (cfg.avatar != null) "${cfg.avatar}";
             clipboard_enabled = false;
             # v4 rounded panels at 0.2 but inputs at 1.0; v5 has one scale for both.
             corner_radius_scale = 0.7;
@@ -188,7 +188,7 @@ in
             tray = {
               drawer = true;
               hide_passive = false;
-              pinned = config.variables.pinnedTrayApps;
+              pinned = cfg.pinnedTrayApps;
             };
             keyboard_layout.show_label = true;
             control-center.custom_image = "${pkgs.nixos-icons}/share/icons/hicolor/scalable/apps/nix-snowflake.svg";
@@ -264,8 +264,8 @@ in
             session_unlocked = "dbus-send --session --type=signal /org/noctalia/Session org.noctalia.Session.Unlock";
           };
 
-          location.address = "Dallas, USA";
-          weather.enabled = true;
+          location = lib.mkIf (cfg.location != null) { address = cfg.location; };
+          weather.enabled = cfg.location != null;
 
           system.monitor = {
             cpu_poll_seconds = 3.0;

@@ -2,6 +2,8 @@
 {
   lib,
   tools,
+  cfg,
+  textRefiner,
 }:
 let
   inline = lib.generators.mkLuaInline;
@@ -74,7 +76,6 @@ let
     "noctalia-attached-panel"
   ];
 
-  dell = "desc:Dell Inc. DELL U2720Q 9S4ZS83";
   mouseHandler = "${./scripts/DynamicMouseEventHandler.sh}";
   spotify = "playerctl --player=spotify,%any";
 in
@@ -102,8 +103,8 @@ in
 
   config = {
     input = {
-      kb_layout = "us,ua";
-      kb_options = "grp:alt_shift_toggle";
+      kb_layout = cfg.keyboard.layout;
+      kb_options = cfg.keyboard.options;
       repeat_delay = 275;
       repeat_rate = 35;
       numlock_by_default = true;
@@ -292,9 +293,8 @@ in
         match.title = "^(Media viewer)$";
         float = true;
       }
-      # Place the AI browser on a hidden special workspace so it stays out of
-      # the way until toggled with ALT+O. render_unfocused keeps its hidden
-      # windows presenting frames, which CDP screenshots wait for.
+      # The AI browser lives on a hidden workspace (ALT+O); render_unfocused keeps
+      # its windows drawing, which screenshots wait for.
       {
         match.class = "^(ai-browser)$";
         workspace = "special:ai-browser silent";
@@ -358,7 +358,9 @@ in
     (exec "${mod} + CTRL + R" "launcher run-sudo")
 
     (exec "${mod} + V" "${tools}/sbin/ClipManager.sh")
-    (exec "CTRL + SUPER + C" "${./scripts/clip-text-refiner}")
+  ]
+  ++ lib.optional (textRefiner != null) (exec "CTRL + SUPER + C" "${textRefiner}")
+  ++ [
 
     (exec "${mod} + N" "noctalia msg panel-toggle control-center notifications")
     (exec "${mod} + SHIFT + N" "noctalia msg notification-clear-history")
@@ -384,23 +386,8 @@ in
       position = "auto";
       scale = "1";
     }
-    {
-      output = dell;
-      mode = "3840x2160@60";
-      position = "0x0";
-      scale = "2";
-    }
-  ];
+  ]
+  ++ cfg.monitors;
 
-  workspace_rule = [
-    {
-      workspace = "1";
-      monitor = dell;
-      default = true;
-    }
-    {
-      workspace = "2";
-      monitor = dell;
-    }
-  ];
+  workspace_rule = cfg.workspaceRules;
 }

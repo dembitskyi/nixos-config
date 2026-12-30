@@ -1,18 +1,12 @@
-# OpenCode V2 permission rules: ordered `{ action, resource, effect }` lists in
-# which the last matching rule wins. Global rules apply first and each agent's
-# rules are appended after them, so an agent that starts from a deny-all has to
-# re-apply the safety exceptions after every action it allows again. Built-in
-# agents (explore, general) also carry rules of their own, which come before the
-# global ones: a global allow overrides their built-in denies.
+# OpenCode permission rules: ordered lists in which the last match wins.
+# Global rules come first, then the agent's own.
 { lib }:
 let
   rule = effect: action: resource: { inherit action resource effect; };
   allow = action: rule "allow" action "*";
   deny = action: rule "deny" action "*";
 
-  # Shell is allow-by-default; curated-bash.nix lists the exceptions. The last
-  # matching rule wins and attributes come sorted, so its allow entries, which
-  # re-open part of a deny, are moved after the rest.
+  # Shell allows by default; curated-bash.nix lists the exceptions, allows last.
   shellExceptions = lib.sortOn (entry: if entry.effect == "allow" then 1 else 0) (
     lib.mapAttrsToList (pattern: effect: rule effect "shell" pattern) (
       removeAttrs (import ./curated-bash.nix) [ "*" ]
@@ -50,8 +44,7 @@ let
     "shell"
   ];
 
-  # Built-in tools exposed directly; everything else (MCP servers, plugin and
-  # namespace tools) is reached through Code Mode's `execute` tool.
+  # Tools exposed directly; the rest goes through Code Mode's `execute`.
   directTools = [
     "read"
     "glob"
@@ -95,8 +88,7 @@ in
       (deny "webfetch")
     ];
 
-  # Deny everything, then allow `actions` (wildcards allowed, a `!` prefix
-  # denies), keeping the safety exceptions of each allowed action.
+  # Deny everything, then allow `actions` (a `!` prefix denies).
   allowOnly =
     actions:
     let

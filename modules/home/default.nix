@@ -1,5 +1,6 @@
 { ... }: {
   imports = [
+    ../variables.nix
     ./starship
     ./firefox
     ./chromium

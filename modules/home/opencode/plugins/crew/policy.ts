@@ -19,7 +19,12 @@ export interface Crew {
 	fallback?: Fallback
 	// Idle compaction of the main session: the fill in percent above which it compacts, false for off, unset for the configured default.
 	idleCompact?: number | false
+	// Extra tools turned on for this session.
+	extras?: string[]
 }
+
+/** Tools the configuration denies until a session turns them on: actions (wildcards allowed) by name. */
+export type Extras = Record<string, { tools: string[]; description?: string }>
 
 /** Why a provider refused: used up quota, a rejected token, or an outage. */
 export type Reason = "quota" | "auth" | "network"
@@ -116,6 +121,10 @@ export function readCrew(value: unknown): Crew {
 	else if (value.autoFallback === true) crew.autoFallback = true
 	const fallback = readFallback(value.fallback)
 	if (fallback && crew.preset) crew.fallback = fallback
+	if (Array.isArray(value.extras)) {
+		const extras = value.extras.filter((name): name is string => typeof name === "string" && name !== "")
+		if (extras.length > 0) crew.extras = extras
+	}
 	if (value.idleCompact === false || isPercent(value.idleCompact)) crew.idleCompact = value.idleCompact
 	return crew
 }
@@ -154,6 +163,8 @@ export function isEmpty(crew: Crew) {
 		Object.keys(crew.access).length === 0 &&
 		Object.keys(crew.models).length === 0 &&
 		!crew.away &&
+		!crew.extras?.length &&
+		crew.idleCompact === undefined &&
 		crew.fallbackChain === undefined &&
 		!crew.autoFallback
 	)
@@ -187,14 +198,39 @@ export function crewRules(crew: Crew): Rule[] {
 	return rules
 }
 
-function isOwned(rule: Rule) {
+/** Turns an extra on or off. */
+export function toggleExtra(crew: Crew, name: string): Crew {
+	const on = crew.extras ?? []
+	const extras = on.includes(name) ? on.filter((other) => other !== name) : [...on, name]
+	return { ...crew, extras: extras.length > 0 ? extras : undefined }
+}
+
+export function readExtras(value: unknown): Extras {
+	if (!isRecord(value)) return {}
+	const extras: Extras = {}
+	for (const [name, extra] of Object.entries(value)) {
+		if (!name || !isRecord(extra) || !Array.isArray(extra.tools)) continue
+		const tools = extra.tools.filter((tool): tool is string => typeof tool === "string" && tool !== "")
+		const description = typeof extra.description === "string" && extra.description ? extra.description : undefined
+		if (tools.length > 0) extras[name] = { tools, ...(description ? { description } : {}) }
+	}
+	return extras
+}
+
+function isOwned(rule: Rule, extras: Extras) {
+	if (Object.values(extras).some((extra) => extra.tools.includes(rule.action))) return true
 	if (rule.action === TOOL) return true
 	return rule.action === SKILL && (rule.resource === STRATEGY || rule.resource.startsWith(PLAYBOOK))
 }
 
-/** The session's rules with only the crew's own ones (subagents and playbooks) replaced. */
-export function withRules(rules: readonly Rule[] | undefined, crew: Crew): Rule[] {
-	return [...(rules ?? []).filter((rule) => !isOwned(rule)), ...crewRules(crew)]
+/** The session's rules with only the crew's own ones (subagents, playbooks and extras) replaced. */
+export function withRules(rules: readonly Rule[] | undefined, crew: Crew, extras: Extras = {}): Rule[] {
+	const on = (crew.extras ?? []).flatMap((name) => extras[name]?.tools ?? [])
+	return [
+		...(rules ?? []).filter((rule) => !isOwned(rule, extras)),
+		...crewRules(crew),
+		...on.map((action): Rule => ({ action, resource: "*", effect: "allow" })),
+	]
 }
 
 export function withCrew(metadata: unknown, crew: Crew): Record<string, unknown> {

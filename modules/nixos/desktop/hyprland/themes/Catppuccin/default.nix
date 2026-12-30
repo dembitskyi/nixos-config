@@ -34,8 +34,6 @@ in
         inherit theme;
         gtk4.theme = null;
         iconTheme = {
-          # package = pkgs.adwaita-icon-theme;
-          # name = "Adwaita";
           package = pkgs.papirus-icon-theme;
           name = "Papirus-Dark";
         };
