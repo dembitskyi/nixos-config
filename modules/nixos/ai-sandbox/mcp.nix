@@ -105,6 +105,8 @@ let
   // lib.optionalAttrs cfg.ghidra.enable {
     ghidra = {
       command = "${ghidraMcp}";
+      # Its JVM starts slower than the probe for the newer protocol waits.
+      protocol = "legacy";
       env = {
         GHIDRA_INSTALL_DIR = "${pkgs.ghidra}/lib/ghidra";
         JAVA_HOME = "${pkgs.jdk21.home}";
@@ -153,7 +155,11 @@ let
     environment = telemetryOptOut // env;
   };
   entries =
-    lib.mapAttrs (_: s: entry ([ s.command ] ++ s.args or [ ]) (s.env or { })) localServers
+    lib.mapAttrs (
+      _: s:
+      entry ([ s.command ] ++ s.args or [ ]) (s.env or { })
+      // lib.optionalAttrs (s ? protocol) { inherit (s) protocol; }
+    ) localServers
     // lib.mapAttrs (
       name: _:
       entry [
