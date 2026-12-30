@@ -317,6 +317,9 @@ in
       "L+ ${userHome}/mnt - - - - /run/media/${config.variables.username}"
     ];
 
+    # Nautilus needs it for admin://, trash and network places.
+    services.gvfs.enable = true;
+
     services.displayManager.defaultSession = "hyprland-uwsm";
     programs.hyprland = {
       enable = true;

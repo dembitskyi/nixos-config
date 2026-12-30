@@ -9,6 +9,8 @@ let
     [ "$#" -gt 0 ] || exit 0
     bin=$(command -v "$1") || exit 1
     shift
+    # Nautilus refuses to run as root; its admin:// location asks for the password instead.
+    [ "''${bin##*/}" = nautilus ] && exec "$bin" "$@" admin:///
     case "$WAYLAND_DISPLAY" in
       /*) wl=$WAYLAND_DISPLAY ;;
       *) wl="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ;;
